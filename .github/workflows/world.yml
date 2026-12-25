@@ -41,7 +41,7 @@ jobs:
           SITE: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}
         run: |
           slot=$(( $(date +%s) / 600 ))
-          if curl -fsS --retry 3 -o now.json.gz "$SITE/world/$slot.json.gz" && gzip -t now.json.gz; then
+          if curl -fsSL --retry 3 -o now.json.gz "$SITE/world/$slot.json.gz" && gzip -t now.json.gz; then
             echo "Continuing the published world"
           elif git ls-remote --exit-code origin refs/heads/world > /dev/null; then
             # A backup exists: it must be used, so any failure here has to stop the run

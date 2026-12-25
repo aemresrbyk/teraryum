@@ -699,6 +699,8 @@ function unpack(w) {
 }
 
 if (typeof document !== 'undefined') {
+  // The github.io address may redirect to a custom domain without encryption
+  if (location.protocol === 'http:' && !['localhost', '127.0.0.1'].includes(location.hostname)) location.protocol = 'https:';
   const STEP_MS = 1000;       // real time per step
   const MAX_CATCH_UP = 10800; // most steps used to catch up; longer absences take longer strides
   const S = 6;         // pixels per cell
