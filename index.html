@@ -33,13 +33,19 @@
   .foot button { font: inherit; color: inherit; background: none; border: 1px solid #33403a; border-radius: 6px; padding: 3px 10px; cursor: pointer; }
   .foot button:disabled { opacity: 0.4; cursor: default; }
   #news { min-height: 1.3em; color: #c9d3cb; font: 14px system-ui, sans-serif; }
-  #chronicle { margin: 18px 0 0; padding: 0; list-style: none; line-height: 1.7; } #chronicle b { color: #c9d3cb; font-weight: 500; }
+  #history h2 { margin: 22px 0 6px; color: #c9d3cb; font-size: 14px; font-weight: 600; }
+  #tree { width: 100%; border-collapse: collapse; } #tree th { text-align: left; font-weight: 500; } #tree td, #tree th { padding: 3px 12px 3px 0; white-space: nowrap; }
+  #tree .life { position: relative; width: 45%; } #tree td:nth-child(4), #tree th:nth-child(4) { padding-left: 14px; } #tree .life i { position: absolute; top: 50%; height: 6px; margin-top: -3px; border-radius: 3px; }
+  #chronicle { margin: 0; padding: 0; list-style: none; line-height: 1.7; } #chronicle b { color: #c9d3cb; font-weight: 500; }
+  .shared .own-only, .own .shared-only { display: none; } a { color: #a9c7b2; }
+  #notice { position: absolute; inset: 0; display: grid; place-content: center; padding: 10%; text-align: center; border-radius: 28px; background: #0b0d0ce8; color: #c9d3cb; font: 17px system-ui, sans-serif; } #notice[hidden] { display: none; }
   #info i { display: inline-block; width: 10px; height: 10px; margin-right: 7px; border-radius: 50%; }
   #info b { display: inline-block; min-width: 3.2em; text-align: right; }
 </style>
 <div id="stage">
   <canvas id="c" role="img" aria-label="A living terrarium of moss, bugs, hunters and fungus around ponds. Click an animal to follow it, drag to make rain, press Space to freeze the view."></canvas>
   <div id="card" hidden></div>
+  <div id="notice" role="status" hidden></div>
 </div>
 <div id="info">
   <span id="date"></span>
@@ -57,9 +63,13 @@
   <tr><th>Hunters</th><td></td><td></td><td></td><td></td></tr>
 </table>
 <div id="news" role="status"></div>
-<div class="foot"><span>Cause a disaster:</span> <button data-strike="fire">Lightning</button> <button data-strike="flood">Flood</button> <button data-strike="plague">Plague</button></div>
-<div class="foot"><span id="status"></span> <span>Click an animal to follow it · drag to make rain · Space freezes the view</span> <button id="new">New world</button></div>
-<details id="history"><summary>History</summary><div id="charts"></div><div id="when"></div><ul id="chronicle"></ul></details>
+<div class="foot own-only"><span>Cause a disaster:</span> <button data-strike="fire">Lightning</button> <button data-strike="flood">Flood</button> <button data-strike="plague">Plague</button></div>
+<div class="foot"><span id="status"></span> <span>Click an animal to follow it<span class="own-only"> · drag to make rain</span> · Space freezes the view</span>
+  <button id="sound" aria-pressed="false">Sound: off</button> <button id="new" class="own-only">New world</button></div>
+<div class="foot"><span class="shared-only">Everyone watching sees this same world. <a href="?own">Raise your own</a></span>
+  <span class="own-only">This world is yours alone. <a href="https://aemresrbyk.github.io/teraryum/">Watch the shared one</a></span>
+  <a href="https://github.com/aemresrbyk/teraryum">Source</a></div>
+<details id="history"><summary>History</summary><div id="charts"></div><div id="when"></div><h2>Chronicle</h2><ul id="chronicle"></ul><h2>Family tree</h2><table id="tree"></table></details>
 <script>
 const W = 240, H = 150, N = W * H;
 const EMPTY = 0, MOSS = 1, BUG = 2, HUNTER = 3, FUNGUS = 4, WATER = 5, ANT = 6, NEST = 7, FIRE = 8;
@@ -77,6 +87,8 @@ const LIFE = {
 const SPEED = 0, SIGHT = 1, BROOD = 2, HARDY = 3, G = 4;
 const MUTATION = 0.06; // largest change of a gene from parent to young
 const SIGHT_COST = 0.7, HARDY_COST = 0.4, BIRTH = 0.22;
+const SCRAPS = 8, STARVING = 45; // a hunter this low on energy also eats carcasses
+const TERRITORY = 5, RIVALS = 1; // see `crowded`
 const DIGEST = 4;      // steps a hunter rests from hunting after a meal
 const genes = new Float32Array(N * G), full = new Uint8Array(N);
 // Life story of each animal: when it was born, how many generations deep, how many young it had
@@ -84,7 +96,18 @@ const bornAt = new Float64Array(N), generation = new Uint32Array(N), young = new
 const lived = new Uint16Array(N); // age in steps, which sets the life stage
 const type = new Uint8Array(N), energy = new Uint8Array(N);
 const from = new Uint16Array(N); // cell where the animal began this step, so drawing can slide it
-const rnd = n => Math.random() * n | 0;
+// Seeded random numbers (sfc32): the same saved world always has the same future, wherever it runs.
+// Only the simulation may use them; drawing uses Math.random
+const rng = Uint32Array.from({ length: 4 }, () => Math.random() * 2 ** 32);
+function random() {
+  const t = (rng[0] + rng[1] | 0) + rng[3] | 0;
+  rng[3]++;
+  rng[0] = rng[1] ^ rng[1] >>> 9;
+  rng[1] = rng[2] + (rng[2] << 3);
+  rng[2] = (rng[2] << 21 | rng[2] >>> 11) + t;
+  return (t >>> 0) / 2 ** 32;
+}
+const rnd = n => random() * n | 0;
 const clamp = v => v < 0 ? 0 : v > 1 ? 1 : v;
 
 // Environment, all 0..1. `basin` is the lie of the land: 1 is a pond, 0 a dry ridge.
@@ -92,7 +115,7 @@ const basin = new Float32Array(N), wet = new Float32Array(N), soil = new Float32
 const YEAR_MS = 365.2425 / 12 * 864e5; // a terrarium year lasts one real month
 const GROWTH = 2; // how fast moss spreads in ideal conditions
 const world = { born: 0, time: 0, // real clock times in ms: the start of Year 0, and how far the world has lived
-  cold: 1, arrivals: 0, count: [0, 0, 0, 0, 0, 0, 0, 0, 0],
+  cold: 1, arrivals: 0, shared: false, shower: null, nextLine: 1, wars: {}, count: [0, 0, 0, 0, 0, 0, 0, 0, 0],
   event: null, news: [], // the disaster under way, and the latest [time, text] of the chronicle
  
   mean: { [BUG]: [0, 0, 0, 0], [HUNTER]: [0, 0, 0, 0] } }; // average genes
@@ -110,6 +133,45 @@ const log = { every: 10000, rows: [] }; // history: [time, moss, bugs, hunters, 
 
 function put(i, t, e = 10, origin = i) { type[i] = t; energy[i] = e; from[i] = origin; }
 
+// Lineages. A line starts from one set of genes; young that differ too much from it found a new line,
+// or join a close relative that already went the same way
+const line = new Uint32Array(N), lines = new Map();
+const SPLIT = 0.4, MAX_LINES = 60;
+const gap = (a, b) => Math.hypot(...a.map((v, k) => v - b[k]));
+function openLine(species, parent, start) {
+  const id = world.nextLine++;
+  lines.set(id, { id, species, parent, born: world.time, died: 0, genes: [...start], alive: 0, peak: 0 });
+  return id;
+}
+function rootLine(species) {
+  for (const l of lines.values()) if (l.species === species && !l.parent && !l.died) return l.id;
+  return openLine(species, 0, [0.5, 0.5, 0.5, 0.5]);
+}
+function branch(id, i) {
+  const own = lines.get(id), g = [...genes.subarray(i * G, i * G + G)];
+  if (gap(own.genes, g) < SPLIT) return id;
+  let best = 0, least = SPLIT;
+  for (const l of lines.values()) {
+    if (l.died || (l.parent !== id && l.id !== own.parent && (!own.parent || l.parent !== own.parent))) continue;
+    const d = gap(l.genes, g);
+    if (d < least) { least = d; best = l.id; }
+  }
+  return best || openLine(own.species, id, g);
+}
+function pruneLines() {
+  const drop = l => { for (const m of lines.values()) if (m.parent === l.id) m.parent = l.parent; lines.delete(l.id); };
+  for (const l of lines.values()) {
+    l.peak = Math.max(l.peak, l.alive);
+    if (!l.alive && !l.died) l.died = world.time;
+    if (l.died && l.peak < 40) drop(l); // never amounted to much
+  }
+  while (lines.size > MAX_LINES) {
+    const dead = [...lines.values()].filter(l => l.died).sort((a, b) => a.peak - b.peak)[0];
+    if (!dead) break;
+    drop(dead);
+  }
+}
+
 function lose(fate) { watch.cell = -1; watch.fate = fate; }
 
 // A newcomer with random, middling genes
@@ -119,7 +181,8 @@ function settle(i, t, e) {
   put(i, t, e);
   full[i] = sick[i] = 0;
   lived[i] = LIFE[t] ? LIFE[t].adult + rnd(100) : 0;
-  for (let k = 0; k < G; k++) genes[i * G + k] = 0.3 + 0.4 * Math.random();
+  for (let k = 0; k < G; k++) genes[i * G + k] = 0.3 + 0.4 * random();
+  if (ANIMAL[t]) line[i] = rootLine(t);
 }
 
 // Edges wrap around (torus). Directions run in a circle, so d and d + 1 are side by side
@@ -166,11 +229,13 @@ function choose(i, t) {
   if (d < 0 && t === BUG) d = look(i, HUNTER, range);
   if (d >= 0) d = (d + 4) % 8; // turn and run
   if (d < 0 && hungry) d = look(i, prey, range);
+  const scavenge = t === HUNTER && energy[i] < STARVING;
+  if (d < 0 && scavenge) d = look(i, FUNGUS, range);
   if (d < 0) d = rnd(8);
   const side = rnd(2) * 2 - 1;
   for (const turn of [0, side, -side]) {
     const j = neighbour(i, (d + turn + 8) % 8);
-    if (type[j] === EMPTY || type[j] === MOSS || (type[j] === prey && hungry)) return j;
+    if (type[j] === EMPTY || type[j] === MOSS || (type[j] === prey && hungry) || (type[j] === FUNGUS && scavenge)) return j;
   }
   return -1;
 }
@@ -182,7 +247,18 @@ function spend(i) {
     - 0.35 * cold                 // torpor
     + 0.4 * cold * (1 - hardy)    // shivering
     + HARDY_COST * (1 - cold) * hardy * hardy; // overheating
-  return cost + Math.random() | 0;
+  return cost + random() | 0;
+}
+
+// Hunters hold territories: with too many others close by they do not breed, which softens boom and bust
+function crowded(i, t) {
+  if (t !== HUNTER) return false;
+  let others = 0;
+  for (const v of VIEW) {
+    if (v.d > TERRITORY) break;
+    if (type[at(i, v.x, v.y)] === HUNTER && ++others > RIVALS) return true;
+  }
+  return false;
 }
 
 // Moves an animal, eating what it steps on and leaving young behind if it is well fed
@@ -195,17 +271,19 @@ function walk(i, j) {
     soil[j] = clamp(soil[j] + 0.04); // droppings return most of the nutrients
     if (t === HUNTER) rest = DIGEST;
   }
+  if (type[j] === FUNGUS) e += SCRAPS;
   if (j === watch.cell) lose('Eaten by a hunter');
   if (i === watch.cell) watch.cell = j;
   genes.copyWithin(h, g, g + G);
-  bornAt[j] = bornAt[i]; generation[j] = generation[i]; young[j] = young[i]; lived[j] = lived[i]; sick[j] = sick[i];
-  if (adult && e >= a.breed * (0.6 + 0.8 * genes[g + BROOD])) {
+  bornAt[j] = bornAt[i]; generation[j] = generation[i]; young[j] = young[i]; lived[j] = lived[i]; sick[j] = sick[i]; line[j] = line[i];
+  if (adult && !crowded(i, t) && e >= a.breed * (0.6 + 0.8 * genes[g + BROOD])) {
     e = (e - BIRTH * a.breed) / 2 | 0; // a fixed price per birth, so tiny broods are wasteful
     put(i, t, e);
     full[i] = 0;
     young[j]++;
     bornAt[i] = world.time; generation[i]++; young[i] = lived[i] = sick[i] = 0;
-    for (let k = 0; k < G; k++) genes[g + k] = clamp(genes[g + k] + (Math.random() * 2 - 1) * MUTATION);
+    for (let k = 0; k < G; k++) genes[g + k] = clamp(genes[g + k] + (random() * 2 - 1) * MUTATION);
+    line[i] = branch(line[j], i);
   } else put(i, EMPTY, 0);
   put(j, t, e, origin);
   full[j] = rest;
@@ -220,7 +298,7 @@ function found() {
   for (let tries = 0; tries < 200; tries++) {
     const cell = rnd(N), mound = [cell, ...DX.map((_, d) => neighbour(cell, d))];
     if (mound.some(j => type[j] !== EMPTY && type[j] !== MOSS) || basin[cell] > 0.85) continue;
-    if (colonies.some(c => distance(c.cell, cell) < 50)) continue;
+    if (colonies.some(c => distance(c.cell, cell) < 35)) continue;
     for (const j of mound) put(j, NEST, 0);
     colonies.push({ cell, store: 80, ants: 0 });
     return true;
@@ -247,16 +325,45 @@ function tendColonies() {
   for (let i = 0; i < N; i++) scent[i] *= 0.985;
 }
 
+// Ants of different colonies fight on sight. The better fed usually wins; the loser is a carcass to carry home
+const BATTLE = 10; // losses before it counts as a war
+function duel(i, j) {
+  const [winner, loser] = random() * (energy[i] + energy[j]) < energy[i] ? [i, j] : [j, i];
+  const w = generation[winner], l = generation[loser], pair = [Math.min(w, l), Math.max(w, l)];
+  if (loser === watch.cell) lose(`Killed by an ant of colony ${w + 1}`);
+  put(loser, FUNGUS, 20);
+  const war = world.wars[pair] ||= { lost: [0, 0], quiet: 0 };
+  war.quiet = 0;
+  war.lost[l === pair[0] ? 0 : 1]++;
+  if (war.lost[0] + war.lost[1] === BATTLE) report(`Ant colonies ${pair[0] + 1} and ${pair[1] + 1} went to war`);
+}
+function settleWars() {
+  for (const [pair, { lost: [a, b] }] of Object.entries(world.wars)) {
+    if (++world.wars[pair].quiet < 150) continue;
+    delete world.wars[pair];
+    const [x, y] = pair.split(',').map(v => +v + 1);
+    if (a + b >= BATTLE) report(`Colonies ${x} and ${y} stopped fighting; ants lost: ${a} and ${b}`);
+  }
+}
+const enemy = (i, j) => type[j] === ANT && generation[j] !== generation[i];
+function nearestEnemy(i) {
+  for (const v of VIEW) {
+    if (v.d > 3) return -1;
+    if (enemy(i, at(i, v.x, v.y))) return Math.round(Math.atan2(v.y, v.x) / (Math.PI / 4)) & 7;
+  }
+  return -1;
+}
+
 function updateAnt(i) {
   const c = colonies[generation[i]], { cold } = world;
-  if (Math.random() > 0.6 * cold) energy[i]--;
+  if (random() > 0.6 * cold) energy[i]--;
   if (lived[i] < 65535) lived[i]++;
-  const old = lived[i] > 1500 && Math.random() < 0.005;
+  const old = lived[i] > 1500 && random() < 0.005;
   if (!energy[i] || old) {
     if (i === watch.cell) lose(old ? 'Died of old age' : 'Starved');
     return put(i, FUNGUS, 20);
   }
-  if (Math.random() < 0.6 * cold) return; // sluggish in the cold
+  if (random() < 0.6 * cold) return; // sluggish in the cold
   const [hx, hy] = between(i, c.cell), far = Math.hypot(hx, hy);
   if (far < 2.9) { // at the nest: unload and eat
     c.store += full[i];
@@ -264,8 +371,9 @@ function updateAnt(i) {
     full[i] = 0;
     if (energy[i] < 170 && c.store >= MEAL) { c.store -= MEAL; energy[i] = 250; }
   }
-  let d = -1;
-  if (full[i] || energy[i] < 90) {
+  let d = full[i] ? -1 : nearestEnemy(i);
+  if (d >= 0 && enemy(i, neighbour(i, d))) { if (rnd(3) === 0) duel(i, neighbour(i, d)); return; }
+  if (d >= 0) { /* charge */ } else if (full[i] || energy[i] < 90) {
     d = Math.round(Math.atan2(hy, hx) / (Math.PI / 4)) & 7;
     if (rnd(5) === 0) d = (d + rnd(5) + 6) % 8; // wobble, to get around ponds
     if (full[i] > LEAF) scent[i] = clamp(scent[i] + 0.4); // only a good find is worth a trail
@@ -279,7 +387,7 @@ function updateAnt(i) {
       }
     }
     if (d < 0) {
-      if (under[i] === MOSS && far > 8 && Math.random() < 0.03) { under[i] = EMPTY; full[i] = LEAF; return; } // cut a leaf
+      if (under[i] === MOSS && far > 8 && random() < 0.03) { under[i] = EMPTY; full[i] = LEAF; return; } // cut a leaf
       d = (heading[i] + rnd(3) + 7) % 8;
     }
   }
@@ -333,8 +441,8 @@ function burn(i) {
   const e = world.event;
   for (let k = 0; k < 2; k++) {
     const j = neighbour(i, rnd(8)), t = type[j];
-    if (t === MOSS && e.size < e.fuel && Math.random() < 1.1 - 1.4 * wet[j] - 0.4 * world.cold) { put(j, FIRE, 5); e.size++; }
-    else if ((ANIMAL[t] || t === ANT) && Math.random() < 0.15) {
+    if (t === MOSS && e.size < e.fuel && random() < 1.1 - 1.4 * wet[j] - 0.4 * world.cold) { put(j, FIRE, 5); e.size++; }
+    else if ((ANIMAL[t] || t === ANT) && random() < 0.15) {
       if (j === watch.cell) lose('Burned');
       put(j, EMPTY, 0);
       e.deaths++;
@@ -348,7 +456,7 @@ function ail(i, t) {
   if (--sick[i] === 0) sick[i] = IMMUNE;
   const catching = 1 - world.event.age / 400; // it weakens with time, or the young would keep it going for ever
   for (let k = 0; k < 4; k++) {
-    if (Math.random() > catching) continue;
+    if (random() > catching) continue;
     const j = at(i, rnd(7) - 3, rnd(7) - 3);
     if (type[j] === t && !sick[j] && lived[j] >= LIFE[t].egg && world.count[t] > 250) { sick[j] = ILLNESS; world.event.size++; }
   }
@@ -378,7 +486,7 @@ function flood(e) {
         if ((type[j] === EMPTY || type[j] === MOSS) && (out < 0 || basin[j] < basin[out])) out = j;
       }
       if (out >= 0) walk(i, out);
-      else if (Math.random() < 0.8) continue;
+      else if (random() < 0.8) continue;
       else { if (i === watch.cell) lose('Drowned'); e.deaths++; put(i, WATER, 0); }
     }
     if (!ANIMAL[type[i]]) put(i, WATER, 0); // young may have been left behind
@@ -390,7 +498,7 @@ function flood(e) {
 function disasters() {
   const e = world.event;
   if (!e) {
-    if (Math.random() < DISASTER) strike(['plague', 'flood', world.cold < 0.5 ? 'fire' : 'plague'][rnd(3)]);
+    if (random() < DISASTER) strike(['plague', 'flood', world.cold < 0.5 ? 'fire' : 'plague'][rnd(3)]);
     return;
   }
   const n = v => v.toLocaleString('en-US');
@@ -405,10 +513,10 @@ function update(i) {
   if (t === MOSS) {
     const j = neighbour(i, rnd(8));
     // Moss needs warmth, moisture and fertile soil, and uses some of that soil up
-    if (type[j] === EMPTY && Math.random() < GROWTH * (1 - 0.55 * world.cold) * wet[j] * (0.3 + soil[j])) {
+    if (type[j] === EMPTY && random() < GROWTH * (1 - 0.55 * world.cold) * wet[j] * (0.3 + soil[j])) {
       put(j, MOSS);
       soil[j] = clamp(soil[j] - 0.06);
-    } else if (wet[i] < 0.12 && Math.random() < 0.02) put(i, EMPTY, 0); // withers in drought
+    } else if (wet[i] < 0.12 && random() < 0.02) put(i, EMPTY, 0); // withers in drought
     return;
   }
   if (t === FUNGUS) {
@@ -422,11 +530,11 @@ function update(i) {
   if (!ANIMAL[t]) return;
   const life = LIFE[t];
   if (lived[i] < life.egg) { // eggs need no food, and wait for warmth to hatch
-    if (Math.random() > 0.9 * world.cold) lived[i]++;
+    if (random() > 0.9 * world.cold) lived[i]++;
     return;
   }
   if (lived[i] < 65535) lived[i]++;
-  if (lived[i] > life.old && Math.random() < 0.01) {
+  if (lived[i] > life.old && random() < 0.01) {
     if (i === watch.cell) lose('Died of old age');
     return put(i, FUNGUS, 20);
   }
@@ -441,10 +549,10 @@ function update(i) {
   energy[i] = left;
   if (full[i]) full[i]--;
   // Fast animals often get a second move, unless they stopped to eat
-  for (let moves = !larva && Math.random() < 0.8 * genes[i * G + SPEED] ? 2 : 1; moves > 0; moves--) {
+  for (let moves = !larva && random() < 0.8 * genes[i * G + SPEED] ? 2 : 1; moves > 0; moves--) {
     const j = choose(i, t);
     if (j < 0) return;
-    const meal = type[j] === ANIMAL[t].prey;
+    const meal = type[j] === ANIMAL[t].prey || type[j] === FUNGUS;
     walk(i, j);
     if (meal) return;
     i = j;
@@ -453,7 +561,7 @@ function update(i) {
 
 // Rolling terrain from a few waves that tile across the wrapped edges; the lowest 6% is pond
 function shapeLand() {
-  const waves = Array.from({ length: 14 }, () => [rnd(9) - 4, rnd(7) - 3, Math.random() * 7]).filter(w => w[0] || w[1]);
+  const waves = Array.from({ length: 14 }, () => [rnd(9) - 4, rnd(7) - 3, random() * 7]).filter(w => w[0] || w[1]);
   for (let i = 0; i < N; i++) {
     basin[i] = 0;
     for (const [a, b, phase] of waves) basin[i] += Math.sin(2 * Math.PI * (a * (i % W) / W + b * (i / W | 0) / H) + phase) / Math.hypot(a, b);
@@ -471,7 +579,8 @@ function weather() {
     wet[i] += (basin[i] * climate - wet[i]) * 0.03;
     soil[i] += (0.5 - soil[i]) * 0.001; // slow weathering
   }
-  if (Math.random() < 0.06) rain(rnd(W), rnd(H), 12 + rnd(25), 0.7);
+  world.shower = random() < 0.06 ? [rnd(W), rnd(H), 12 + rnd(25)] : null;
+  if (world.shower) rain(...world.shower, 0.7);
 }
 
 // Wets a round patch of ground, most at its centre
@@ -513,33 +622,81 @@ function step(ms) {
   // Random update order avoids scan-direction artifacts
   for (let k = 0; k < N; k++) update(rnd(N));
   tendColonies();
+  settleWars();
   disasters();
   census();
   record();
-  for (const t of [MOSS, BUG, HUNTER]) if (world.count[t] < 30 && Math.random() < 0.1) rescue(t);
+  for (const t of [MOSS, BUG, HUNTER]) if (world.count[t] < 30 && random() < 0.1) rescue(t);
+  if (world.shared && world.time % SLOT_MS === 0) unpack(pack());
 }
+
+// The shared world is tidied every ten minutes to exactly what a saved copy holds, so that whoever
+// loads that copy and whoever was already watching go on to see the same thing
+const SLOT_MS = 600000;
 
 function census() {
   world.count.fill(0);
   for (const t of [BUG, HUNTER]) world.mean[t].fill(0);
   for (const c of colonies) c.ants = 0;
+  for (const l of lines.values()) l.alive = 0;
   for (let i = 0; i < N; i++) {
     const t = type[i];
     world.count[t]++;
     if (t === ANT) colonies[generation[i]].ants++;
+    if (ANIMAL[t]) lines.get(line[i]).alive++;
     if (ANIMAL[t]) for (let k = 0; k < G; k++) world.mean[t][k] += genes[i * G + k];
   }
   for (const t of [BUG, HUNTER]) for (let k = 0; k < G; k++) world.mean[t][k] /= world.count[t] || 1;
+  pruneLines();
 }
 
 shapeLand();
 for (let i = 0; i < N; i++) {
   wet[i] = basin[i];
-  const r = Math.random(); // enough grazers from day one, or moss booms and then crashes
+  const r = random(); // enough grazers from day one, or moss booms and then crashes
   settle(i, basin[i] === 1 ? WATER : r < 0.3 ? MOSS : r < 0.36 ? BUG : r < 0.375 ? HUNTER : EMPTY, 10);
 }
 found(); found();
 census();
+
+// The whole state as plain data, one byte per cell value, and back again
+const LAYOUT = [[type], [energy], [full], [genes, 1], [wet, 1], [soil, 1], [basin, 1], [scent, 1], [heading]]; // 1: a fraction, 0..1
+const SIZE = LAYOUT.reduce((sum, [a]) => sum + a.length, 0);
+function pack() {
+  const all = new Uint8Array(SIZE), lives = []; // life stories, only of cells with animals
+  let at = 0, text = '';
+  for (const [a, fraction] of LAYOUT) for (const v of a) all[at++] = !fraction ? v : v === 1 ? 255 : Math.min(Math.round(v * 255), 254); // only ponds are exactly 1
+  for (let i = 0; i < SIZE; i += 8192) text += String.fromCharCode(...all.subarray(i, i + 8192));
+  for (let i = 0; i < N; i++) if (ANIMAL[type[i]] || type[i] === ANT) lives.push([i, bornAt[i], generation[i], young[i], lived[i], sick[i], under[i], line[i]]);
+  const { born, time, arrivals, nextLine, wars, event, news } = world;
+  return { born, time, arrivals, nextLine, wars, event, news, rng: [...rng], cells: btoa(text), lives, log, colonies, lines: [...lines.values()] };
+}
+function unpack(w) {
+  const text = atob(w.cells);
+  if (![SIZE, SIZE - 2 * N].includes(text.length) || !(w.born <= w.time)) throw new Error('Not a terrarium');
+  let at = 0;
+  for (const [a, fraction] of LAYOUT) for (let i = 0; i < a.length; i++) a[i] = (text.charCodeAt(at++) || 0) / (fraction ? 255 : 1);
+  const { born, time, arrivals, nextLine = 1, wars = {}, event = null, news = [] } = w;
+  Object.assign(world, { born, time, arrivals, nextLine, wars, event, news });
+  if (w.log) Object.assign(log, w.log);
+  if (w.rng) rng.set(w.rng);
+  colonies.splice(0, Infinity, ...w.colonies || []);
+  const known = [...w.lines || []];
+  lines.clear();
+  for (const l of known) lines.set(l.id, l);
+  for (const a of [generation, young, sick, under, line, lived]) a.fill(0);
+  bornAt.fill(time);
+  for (const [i, b, g, y, l, q = 0, u = 0, n = 0] of w.lives || []) {
+    bornAt[i] = b; generation[i] = g; young[i] = y; sick[i] = q; under[i] = u; line[i] = n;
+    lived[i] = l ?? LIFE[type[i]].adult;
+  }
+  for (let i = 0; i < N; i++) {
+    if (basin[i] === 1 && type[i] !== WATER) basin[i] = 254 / 255; // shore rounded up by older saves
+    if (ANIMAL[type[i]] && !line[i]) line[i] = rootLine(type[i]);
+  }
+  ranked = null;
+  census();
+}
 
 if (typeof document !== 'undefined') {
   const STEP_MS = 1000;       // real time per step
@@ -631,18 +788,19 @@ if (typeof document !== 'undefined') {
     larva: drawn(14, g => { oval(g, 0, 1, size * 2.2, size * 1.1, '#0006'); for (let x = -2; x <= 2; x++) oval(g, x * size * 0.8, 0, size * 0.85, size * 0.95, x === 2 ? dark : body); }),
   });
   const YOUNG_PICS = { [BUG]: young3(1.4, '#e3b93f', '#4a2c10'), [HUNTER]: young3(1.9, '#e87f95', '#3a0d12') };
-  const ant = load => drawn(16, g => {
+  const COLONY = ['#e8b070', '#ff6a50', '#78c0f0', '#d8e060']; // rim colour
+  const ant = (load, rim) => drawn(16, g => {
     g.strokeStyle = '#1a0f0a'; g.lineWidth = 0.9; g.beginPath();
     for (const x of [-1.5, 0, 1.5]) { g.moveTo(x, -3.5); g.lineTo(x, 3.5); }
     g.stroke();
-    for (const [x, q] of [[-3, 2.3], [0, 1.4], [3, 1.7]]) { oval(g, x, 0, q + 0.6, q + 0.4, '#d8b08a66'); oval(g, x, 0, q, q * 0.85, '#1f120c'); }
+    for (const [x, q] of [[-3, 2.3], [0, 1.4], [3, 1.7]]) { oval(g, x, 0, q + 0.6, q + 0.4, rim + 'a0'); oval(g, x, 0, q, q * 0.85, '#1f120c'); }
     if (load) oval(g, 5, 0, 2.4, 2, load);
   });
-  const ANTS = [ant(), ant('#8fc04c'), ant('#efe3c8')]; // empty, with a leaf, with a piece of carcass
+  const ANTS = COLONY.map(rim => [ant('', rim), ant('#8fc04c', rim), ant('#efe3c8', rim)]); // empty, with a leaf, with a piece of carcass
   const ILL = drawn(14, g => { g.strokeStyle = '#b6ff5c'; g.lineWidth = 1.5; g.beginPath(); g.arc(0, 0, 5.5, 0, 7); g.stroke(); });
   function picture(i) {
     if (type[i] === FUNGUS) return FUNGI;
-    if (type[i] === ANT) return ANTS[full[i] ? full[i] > LEAF ? 2 : 1 : 0];
+    if (type[i] === ANT) return ANTS[generation[i]][full[i] ? full[i] > LEAF ? 2 : 1 : 0];
     const set = SPRITE[type[i]];
     if (set && lived[i] < LIFE[type[i]].adult) return YOUNG_PICS[type[i]][lived[i] < LIFE[type[i]].egg ? 'egg' : 'larva'];
     return set && set[shade(genes[i * G + SPEED]) * SHADES + shade(genes[i * G + HARDY])];
@@ -682,12 +840,12 @@ if (typeof document !== 'undefined') {
   const cells = document.querySelectorAll('#genes td');
   function calendar(time) {
     const years = (time - world.born) / YEAR_MS, year = Math.floor(years);
-    return { year, date: new Date(Date.UTC(2001, 0, 1 + (years - year) * 365)) };
+    return { year, date: new Date(Date.UTC(2001, 0, 1) + (years - year) * 365 * 864e5) };
   }
   function showInfo() {
     const n = world.count, { year, date } = calendar(world.time);
     const season = ['Winter', 'Spring', 'Summer', 'Autumn'][(date.getUTCMonth() + 1) % 12 / 3 | 0];
-    document.getElementById('date').textContent = `Year ${year}, ${monthDay.format(date)} · ${season}`;
+    document.getElementById('date').textContent = `Year ${year}, ${monthDay.format(date)}, ${date.toISOString().slice(11, 16)} · ${season}`;
     [MOSS, BUG, HUNTER, ANT, EMPTY, FUNGUS, WATER].forEach((t, k) => { shares[k].textContent = percent.format(n[t] / N); });
     [BUG, HUNTER, ANT].forEach((t, k) => { counts[k].textContent = `(${n[t].toLocaleString('en-US')} alive)`; });
     [BUG, HUNTER].forEach((t, k) => world.mean[t].forEach((v, g) => { cells[k * G + g].textContent = n[t] ? Math.round(v * 100) : '–'; }));
@@ -723,7 +881,7 @@ if (typeof document !== 'undefined') {
     }
     const life = LIFE[type[i]], stage = lived[i] < life.egg ? 'Egg' : lived[i] < life.adult ? 'Larva' : lived[i] < life.old ? 'Adult' : 'Old';
     card.innerHTML = `<strong>${type[i] === BUG ? 'Bug' : 'Hunter'}</strong> <span class="fate">${stage}${sick[i] % IMMUNE ? ', sick' : ''}</span>`
-      + row('Generation', generation[i].toLocaleString('en-US')) + row('Age', duration(world.time - bornAt[i]))
+      + row('Line', lineName(lines.get(line[i]))) + row('Generation', generation[i].toLocaleString('en-US')) + row('Age', duration(world.time - bornAt[i]))
       + row('Young', young[i]) + row('Energy', energy[i])
       + GENE_NAMES.map((name, k) => row(name, `${Math.round(genes[i * G + k] * 100)} (avg ${Math.round(world.mean[type[i]][k] * 100)})`)).join('');
   }
@@ -746,8 +904,34 @@ if (typeof document !== 'undefined') {
     const p = 10 ** Math.floor(Math.log10(v || 1));
     return [1, 2, 3, 5, 10].map(k => k * p).find(k => k >= v);
   }
+  // Family tree: a row per line, indented under the line it split from, with a bar for its lifetime
+  const TRAITS = [['slower', 'faster'], ['shorter-sighted', 'keener-eyed'], ['smaller young', 'stronger young'], ['less hardy', 'hardier']];
+  const lineName = l => `${l.species === BUG ? 'Bugs' : 'Hunters'} ${l.id}`;
+  let treeDrawn = 0;
+  function drawTree() {
+    if (Date.now() - treeDrawn < 3000) return;
+    treeDrawn = Date.now();
+    const shown = new Set([BUG, HUNTER].flatMap(t => [...lines.values()].filter(l => l.species === t && (l.alive >= 5 || l.died)).sort((a, b) => b.peak - a.peak).slice(0, 12)));
+    const parentOf = l => { let p = lines.get(l.parent); while (p && !shown.has(p)) p = lines.get(p.parent); return p; };
+    const kids = new Map();
+    for (const l of [...shown].sort((a, b) => a.born - b.born)) { const p = parentOf(l); kids.set(p, [...kids.get(p) || [], l]); }
+    const start = Math.min(...[...shown].map(l => l.born)), span = Math.max(world.time - start, 1), rows = [];
+    const visit = (l, depth) => {
+      const p = parentOf(l);
+      let trait = 'founders';
+      if (p) { const d = l.genes.map((v, k) => v - p.genes[k]), k = d.reduce((m, v, n) => Math.abs(v) > Math.abs(d[m]) ? n : m, 0); trait = TRAITS[k][+(d[k] > 0)]; }
+      const left = (l.born - start) / span * 100, width = ((l.died || world.time) - l.born) / span * 100;
+      rows.push(`<tr><td style="padding-left:${Math.min(depth, 6) * 14}px">${p ? '└ ' : ''}${lineName(l)}</td><td>${trait}</td>
+        <td class="life"><i style="left:${left}%;width:max(3px,${width}%);background:${l.species === BUG ? BUG_INK : HUNTER_INK}${l.died ? '70' : ''}"></i></td>
+        <td>${l.died ? 'died out' : `${l.alive.toLocaleString('en-US')} alive`}</td><td>${l.peak.toLocaleString('en-US')}</td></tr>`);
+      for (const k of kids.get(l) || []) visit(k, depth + 1);
+    };
+    for (const l of (kids.get(undefined) || []).sort((a, b) => a.species - b.species)) visit(l, 0);
+    document.getElementById('tree').innerHTML = `<tr><th>Line</th><th>Compared with its parent</th><th>Lifetime, up to now</th><th>Today</th><th>Most ever</th></tr>${rows.join('')}`;
+  }
   function drawCharts() {
     if (!panel.open) return;
+    drawTree();
     const rows = [...log.rows, sample()], start = rows[0][0], span = Math.max(rows[rows.length - 1][0] - start, 1);
     let at = rows[rows.length - 1];
     if (hover >= 0) for (const r of rows) if (Math.abs(r[0] - start - hover * span) < Math.abs(at[0] - start - hover * span)) at = r;
@@ -790,7 +974,7 @@ if (typeof document !== 'undefined') {
     Object.assign(cloud, point(e));
     if (Math.hypot(e.clientX - cloud.sx, e.clientY - cloud.sy) > 6) cloud.moved = true;
   });
-  const raining = () => cloud && (cloud.moved || performance.now() - cloud.since > 300);
+  const raining = () => own && cloud && (cloud.moved || performance.now() - cloud.since > 300);
   c.addEventListener('pointerup', () => {
     if (cloud && !raining()) follow(cloud.x, cloud.y);
     cloud = null;
@@ -808,56 +992,191 @@ if (typeof document !== 'undefined') {
   function pour(now) {
     if (!raining()) return;
     if (now - cloud.last > 100) { cloud.last = now; rain(cloud.x | 0, cloud.y | 0, 14, 0.2); }
+    drops(cloud.x, cloud.y, 13, 40);
+  }
+  function drops(cx, cy, r, count) {
     ctx.strokeStyle = '#b9dcec99'; ctx.lineWidth = 2; ctx.beginPath();
-    for (let k = 0; k < 40; k++) {
-      const a = Math.random() * 7, d = 13 * Math.sqrt(Math.random()) * S;
-      const x = cloud.x * S + Math.cos(a) * d, y = cloud.y * S + Math.sin(a) * d;
+    for (let k = 0; k < count; k++) {
+      const a = Math.random() * 7, d = r * Math.sqrt(Math.random()) * S;
+      const x = cx * S + Math.cos(a) * d, y = cy * S + Math.sin(a) * d;
       ctx.moveTo(x, y); ctx.lineTo(x - 3, y + 12);
     }
     ctx.stroke();
   }
 
-  // The world is kept in localStorage, one byte per value
-  const KEY = 'teraryum-1';
-  const BYTES = [type, energy, full], FRACTIONS = [genes, wet, soil, basin];
-  const SIZE = [...BYTES, ...FRACTIONS].reduce((sum, a) => sum + a.length, 0);
+  // Day, night and natural showers. A terrarium day lasts about two hours. This is only light and
+  // sound: the animals live the same by day and night
+  let showers = [], dark = 0;
+  const glow = drawn(48, g => {
+    const grad = g.createRadialGradient(0, 0, 0, 0, 0, 24);
+    grad.addColorStop(0, '#eaff9a'); grad.addColorStop(0.15, '#c8f05aaa'); grad.addColorStop(1, '#a0d03000');
+    g.fillStyle = grad; g.fillRect(-24, -24, 48, 48);
+  });
+  const blaze = drawn(80, g => {
+    const grad = g.createRadialGradient(0, 0, 0, 0, 0, 40);
+    grad.addColorStop(0, '#ff9a3018'); grad.addColorStop(1, '#ff600000');
+    g.fillStyle = grad; g.fillRect(-40, -40, 80, 80);
+  });
+  const flies = Array.from({ length: 70 }, () => ({ x: 0, y: 0, seed: Math.random() * 100, life: 0 }));
+  const summery = () => clamp((0.75 - world.cold) * 3);
+  function drawSky(now, hurried) {
+    showers = showers.filter(q => q.until > now);
+    for (const q of showers) drops(q.x, q.y, q.r, q.r * 4);
+    const { date } = calendar(world.time), hour = date.getUTCHours() + date.getUTCMinutes() / 60;
+    const sun = Math.sin((hour - 6) / 12 * Math.PI); // 1 at noon, -1 at midnight
+    dark = hurried ? 0.2 : clamp(0.4 - sun * 1.8); // nights would flash by while catching up
+    if (dark) { ctx.fillStyle = `rgba(5, 9, 36, ${0.62 * dark})`; ctx.fillRect(0, 0, c.width, c.height); }
+    if (!hurried && Math.abs(sun) < 0.3) { ctx.fillStyle = `rgba(255, 130, 60, ${0.14 * (1 - Math.abs(sun) / 0.3)})`; ctx.fillRect(0, 0, c.width, c.height); }
+    ctx.globalCompositeOperation = 'lighter';
+    if (world.count[FIRE]) for (let i = 0; i < N; i++) if (type[i] === FIRE) ctx.drawImage(blaze, (i % W) * S - 37, (i / W | 0) * S - 37);
+    const bright = dark * summery();
+    for (const f of flies) {
+      if (now > f.life) { // move on to another mossy spot
+        const i = Math.random() * N | 0;
+        f.life = now + 6000 + Math.random() * 8000; f.x = i % W; f.y = i / W | 0; f.on = type[i] === MOSS; f.start = now;
+      }
+      if (!f.on || !bright) continue;
+      const fade = Math.min(1, (now - f.start) / 1000, (f.life - now) / 1000), t = now / 1000 + f.seed;
+      ctx.globalAlpha = Math.max(0, bright * fade * Math.sin(t * 1.7) ** 3);
+      ctx.drawImage(glow, (f.x + 4 * Math.sin(t * 0.5)) * S - 24, (f.y + 3 * Math.cos(t * 0.37)) * S - 24);
+    }
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.fillStyle = light;
+    ctx.fillRect(0, 0, c.width, c.height);
+  }
+
+  // Sound, made on the spot: hissing rain, crickets on warm nights, crackling fire
+  let audio = null;
+  const soundButton = document.getElementById('sound');
+  function startAudio() {
+    const ac = new AudioContext(), noise = ac.createBuffer(1, ac.sampleRate * 2, ac.sampleRate), data = noise.getChannelData(0);
+    for (let k = 0; k < data.length; k++) data[k] = Math.random() * 2 - 1;
+    const hiss = ac.createBufferSource(), band = ac.createBiquadFilter(), rainGain = ac.createGain();
+    hiss.buffer = noise; hiss.loop = true; band.type = 'bandpass'; band.frequency.value = 2600; band.Q.value = 0.4; rainGain.gain.value = 0;
+    hiss.connect(band).connect(rainGain).connect(ac.destination);
+    hiss.start();
+    const chirp = (at, pitch, loud) => {
+      const o = ac.createOscillator(), g = ac.createGain();
+      o.frequency.value = pitch; g.gain.value = 0;
+      for (let k = 0; k < 4; k++) { g.gain.setTargetAtTime(loud, at + k * 0.05, 0.004); g.gain.setTargetAtTime(0, at + k * 0.05 + 0.02, 0.006); }
+      o.connect(g).connect(ac.destination);
+      o.start(at); o.stop(at + 0.3);
+    };
+    const crackle = (at, loud) => {
+      const b = ac.createBufferSource(), f = ac.createBiquadFilter(), g = ac.createGain();
+      b.buffer = noise; f.type = 'highpass'; f.frequency.value = 800 + Math.random() * 2500;
+      g.gain.setValueAtTime(loud * Math.random(), at); g.gain.exponentialRampToValueAtTime(0.0001, at + 0.04);
+      b.connect(f).connect(g).connect(ac.destination);
+      b.start(at, Math.random(), 0.05);
+    };
+    const timer = setInterval(() => {
+      const quiet = paused || document.hidden || !ready, t = ac.currentTime + 0.05;
+      rainGain.gain.setTargetAtTime(quiet ? 0 : raining() ? 0.12 : showers.length ? 0.05 : 0, ac.currentTime, 0.3);
+      if (quiet) return;
+      if (Math.random() < 0.45 * dark * summery()) chirp(t, 4000 + 300 * (Math.random() * 4 | 0), 0.012);
+      const blazeSize = Math.min(world.count[FIRE] / 60, 1);
+      if (blazeSize) for (let k = 0; k < 4; k++) if (Math.random() < 0.3 + blazeSize / 2) crackle(t + Math.random() * 0.2, 0.25 * blazeSize);
+    }, 200);
+    return { stop() { clearInterval(timer); ac.close(); } };
+  }
+  soundButton.addEventListener('click', () => {
+    if (audio) { audio.stop(); audio = null; } else audio = startAudio();
+    soundButton.textContent = audio ? 'Sound: on' : 'Sound: off';
+    soundButton.setAttribute('aria-pressed', !!audio);
+  });
+
+  // Two ways to watch. Online, everyone sees one shared world that GitHub computes ahead and publishes.
+  // With ?own, or as a local file, it is a world of your own, kept in this browser's localStorage
+  const own = !location.protocol.startsWith('http') || new URLSearchParams(location.search).has('own');
+  world.shared = !own;
+  document.body.classList.add(own ? 'own' : 'shared');
+  const KEY = 'teraryum-1', notice = document.getElementById('notice');
+  const tell = text => { notice.textContent = text; notice.hidden = !text; };
+  let ready = false, skew = 0; // skew: how far this computer's clock is off
+  const clock = () => Date.now() + skew;
+  function begin() {
+    for (let i = 0; i < N; i++) { from[i] = i; if (!ready) lush[i] = type[i] === MOSS ? 1 : 0; }
+    if (watch.cell >= 0 && !ANIMAL[type[watch.cell]] && type[watch.cell] !== ANT) lose('Out of sight');
+    ready = true;
+    tell('');
+    showInfo();
+  }
+
   function save() {
-    const lives = []; // only cells with animals
-    for (let i = 0; i < N; i++) if (ANIMAL[type[i]] || type[i] === ANT) lives.push([i, bornAt[i], generation[i], young[i], lived[i], sick[i], under[i]]);
-    const all = new Uint8Array(SIZE);
-    let at = 0, text = '';
-    for (const a of BYTES) { all.set(a, at); at += a.length; }
-    for (const a of FRACTIONS) for (const v of a) all[at++] = v === 1 ? 255 : Math.min(Math.round(v * 255), 254); // only ponds are exactly 1
-    for (let i = 0; i < SIZE; i += 8192) text += String.fromCharCode(...all.subarray(i, i + 8192));
-    try {
-      localStorage.setItem(KEY, JSON.stringify({ born: world.born, time: world.time, arrivals: world.arrivals, cells: btoa(text), lives, log, colonies, event: world.event, news: world.news }));
-    } catch (e) { console.warn('The terrarium could not be saved', e); }
+    try { localStorage.setItem(KEY, JSON.stringify(pack())); } catch (e) { console.warn('The terrarium could not be saved', e); }
   }
-  function load() {
-    try {
-      const { born, time, arrivals, cells, lives = [], log: history, colonies: nests = [], event = null, news = [] } = JSON.parse(localStorage.getItem(KEY));
-      const text = atob(cells);
-      if (text.length !== SIZE || !(born <= time)) return false;
-      let at = 0;
-      for (const a of BYTES) for (let i = 0; i < a.length; i++) a[i] = text.charCodeAt(at++);
-      for (const a of FRACTIONS) for (let i = 0; i < a.length; i++) a[i] = text.charCodeAt(at++) / 255;
-      for (let i = 0; i < N; i++) if (basin[i] === 1 && type[i] !== WATER) basin[i] = 0.996; // shore rounded up by older saves
-      Object.assign(world, { born, time, arrivals, event, news });
-      colonies.splice(0, Infinity, ...nests);
-      bornAt.fill(time); generation.fill(0); young.fill(0); sick.fill(0); under.fill(0); // defaults for older saves
-      for (let i = 0; i < N; i++) lived[i] = LIFE[type[i]] ? LIFE[type[i]].adult + rnd(100) : 0;
-      for (const [i, b, g, y, l = lived[i], q = 0, u = 0] of lives) { bornAt[i] = b; generation[i] = g; young[i] = y; lived[i] = l; sick[i] = q; under[i] = u; heading[i] = rnd(8); }
-      if (history) Object.assign(log, history);
-      for (let i = 0; i < N; i++) { from[i] = i; lush[i] = type[i] === MOSS ? 1 : 0; }
-      census();
-      return true;
-    } catch (e) { return false; } // nothing saved yet, or unreadable
+  function openOwn() {
+    let saved = null;
+    try { saved = localStorage.getItem(KEY); } catch (e) { console.warn(e); }
+    let fresh = !saved;
+    if (saved) try { unpack(JSON.parse(saved)); } catch (e) {
+      console.warn('The saved world could not be read', e);
+      localStorage.setItem(KEY + '-unreadable', saved); // never overwrite what might still be rescued
+      fresh = true;
+    }
+    if (fresh) {
+      world.born = world.time = Date.now();
+      bornAt.fill(world.time);
+      for (const l of lines.values()) l.born = world.time;
+    }
+    begin();
+    if (fresh) for (let i = 0; i < N; i++) lush[i] = 0;
+    save();
+    setInterval(keep, 10000);
   }
-  if (!load()) { world.born = world.time = Date.now(); bornAt.fill(world.time); save(); }
+  // Only one tab may run your own world, or they would overwrite each other's save
+  async function claimOwn() {
+    if (!navigator.locks) return openOwn();
+    const hold = () => new Promise(() => {}); // kept until the tab closes
+    await navigator.locks.request(KEY, { ifAvailable: true }, lock => lock && (openOwn(), hold()));
+    tell('Your terrarium is already open in another tab. It will continue here when you close that one.');
+    navigator.locks.request(KEY, () => { openOwn(); return hold(); });
+  }
+
+  // Shared world: a copy for every ten minutes, some hours ahead
+  async function fetchWorld(slot) {
+    const res = await fetch(`world/${slot}.json.gz`, { cache: 'no-store' });
+    if (!res.ok) throw new Error(`No copy for ${slot}`);
+    const off = new Date(res.headers.get('date')) - Date.now();
+    skew = Math.abs(off) > 5000 ? off : 0;
+    const blob = await res.blob(), head = new Uint8Array(await blob.slice(0, 2).arrayBuffer());
+    const zipped = head[0] === 0x1f && head[1] === 0x8b;
+    return new Response(zipped ? blob.stream().pipeThrough(new DecompressionStream('gzip')) : blob).json();
+  }
+  const slotOf = time => Math.floor(time / SLOT_MS);
+  let joining = false, slot = 0;
+  async function join() {
+    if (joining) return;
+    joining = true;
+    if (!ready) tell('Joining the shared world…');
+    try {
+      let w;
+      try { w = await fetchWorld(slotOf(clock())); } catch {
+        const { last } = await (await fetch('world/index.json', { cache: 'no-store' })).json(); // GitHub is running late
+        if (last * SLOT_MS <= world.time && ready) return;
+        w = await fetchWorld(Math.min(last, slotOf(clock())));
+      }
+      unpack(w);
+      slot = slotOf(world.time);
+      begin();
+    } catch (e) {
+      console.warn(e);
+      if (!ready) { tell('The shared world cannot be reached. Trying again shortly.'); setTimeout(join, 20000); }
+    } finally { joining = false; }
+  }
+  // Entering a new ten minutes: go by the published copy if this one has drifted, or a disaster was added
+  async function compare() {
+    slot = slotOf(world.time);
+    const print = w => w.cells + w.rng, mine = world.time % SLOT_MS === 0 ? print(pack()) : '';
+    try {
+      const w = await fetchWorld(slot);
+      if (print(w) !== mine) { console.info('Resynchronised with the shared world'); unpack(w); begin(); }
+    } catch (e) { console.warn(e); }
+  }
 
   let discarded = false;
-  const keep = () => { if (!discarded) save(); };
-  setInterval(keep, 10000);
+  const keep = () => { if (own && ready && !discarded) save(); };
   addEventListener('pagehide', keep);
   document.addEventListener('visibilitychange', () => { if (document.hidden) keep(); });
   document.getElementById('new').addEventListener('click', () => {
@@ -866,36 +1185,43 @@ if (typeof document !== 'undefined') {
     localStorage.removeItem(KEY);
     location.reload();
   });
-  showInfo();
+  if (own) claimOwn(); else join();
 
   // The real clock leads and the world follows, whether the page was closed, hidden or paused
-  let paused = false, stride = 0, gap = 0;
+  let nextJoin = 0, paused = false, stride = 0, gap = 0;
   const status = document.getElementById('status');
   addEventListener('keydown', e => { if (e.code === 'Escape') { watch.cell = -1; watch.fate = ''; showCard(); }
     if (e.code === 'Space' && !e.target.closest?.('button, summary')) { e.preventDefault(); paused = !paused; } });
   requestAnimationFrame(function frame(now) {
     requestAnimationFrame(frame);
-    if (paused) return;
-    let behind = Date.now() - world.time;
-    if (behind < 0) {
+    if (paused || !ready) return;
+    let behind = clock() - world.time;
+    if (!own && behind > SLOT_MS * 1.5 && !stride) { // back after a while
+      if (!joining && now > nextJoin) { nextJoin = now + 30000; join(); }
+      if (joining) return;
+    }
+    if (own && behind < 0) {
       world.born += behind; world.time += behind;
       for (let i = 0; i < N; i++) bornAt[i] += behind;
       for (const r of [...log.rows, ...world.news]) r[0] += behind;
       behind = 0;
     } // the computer's clock was set back
-    if (!stride && behind > 5 * STEP_MS) { gap = behind; stride = Math.max(STEP_MS, behind / MAX_CATCH_UP); }
+    if (!stride && behind > 5 * STEP_MS) { gap = behind; stride = Math.max(1, Math.ceil(behind / STEP_MS / MAX_CATCH_UP)) * STEP_MS; }
     if (stride) {
       const stop = performance.now() + 40;
-      while (behind >= stride && performance.now() < stop) { step(stride); behind = Date.now() - world.time; }
+      while (behind >= stride && performance.now() < stop) { step(stride); behind = clock() - world.time; }
       status.textContent = `Catching up… ${Math.floor(100 * (1 - Math.min(behind / gap, 1)))}%`;
-      if (behind < stride) { stride = 0; status.textContent = ''; save(); }
+      if (behind < stride) { stride = 0; status.textContent = ''; keep(); }
       showInfo();
-    } else if (behind >= STEP_MS) { step(STEP_MS); behind -= STEP_MS; showInfo(); }
+    } else if (behind >= STEP_MS) {
+      step(STEP_MS); behind -= STEP_MS; showInfo();
+      if (world.shower) showers.push({ x: world.shower[0], y: world.shower[1], r: world.shower[2], until: now + 2500 });
+    }
+    if (!own && !stride && slotOf(world.time) !== slot) compare();
     drawGround(now);
-    drawAnimals(stride ? 1 : Math.min(behind / STEP_MS, 1));
+    drawAnimals(stride ? 1 : clamp(behind / STEP_MS));
     pour(now);
-    ctx.fillStyle = light;
-    ctx.fillRect(0, 0, c.width, c.height);
+    drawSky(now, stride > 60000);
   });
 }
 </script>

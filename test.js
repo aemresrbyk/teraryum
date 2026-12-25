@@ -1,7 +1,7 @@
 // node test.js — does the ecosystem stay balanced through long seasons, evolution and disasters? (takes a minute or two)
 const assert = require('assert');
 const src = require('fs').readFileSync(__dirname + '/index.html', 'utf8').match(/<script>([\s\S]*)<\/script>/)[1];
-const { step, world, YEAR_MS, strike, colonies } = new Function(src + '; return { step, world, YEAR_MS, strike, colonies };')();
+const { step, world, YEAR_MS, strike, colonies, pack, unpack } = new Function(src + '; return { step, world, YEAR_MS, strike, colonies, pack, unpack };')();
 const NAMES = ['soil', 'moss', 'bugs', 'hunters'];
 
 function run(label, steps, ms) {
@@ -31,9 +31,16 @@ run('hurried years', 20 * 365, YEAR_MS / 365);
 for (const kind of ['fire', 'flood', 'plague', 'plague']) {
   for (let t = 0; t < 5000 && !strike(kind); t++) step(0);
   assert(world.event && world.event.kind === kind, `${kind} never started`);
+  const started = world.event; // another of the same kind may follow by chance
   run(kind.padEnd(13), 800, 0);
-  assert(!world.event || world.event.kind !== kind, `${kind} never ended`);
+  assert(world.event !== started, `${kind} never ended`);
 }
 for (const [, text] of world.news) console.log(' ', text);
 assert(colonies.length >= 2 && world.count[6] > 0, 'no ants');
+
+// The same copy always has the same future; the shared world depends on it
+unpack(pack());
+const copy = JSON.stringify(pack());
+const future = () => { unpack(JSON.parse(copy)); for (let t = 0; t < 300; t++) step(1000); return JSON.stringify(pack()); };
+assert(future() === future(), 'the future is not reproducible');
 console.log('ok');
