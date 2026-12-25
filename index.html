@@ -4,19 +4,40 @@
 <meta name="viewport" content="width=device-width">
 <title>Terrarium</title>
 <style>
-  body { margin: 0; height: 100vh; display: grid; place-content: center; justify-items: center; gap: 2vh; background: #0b0d0c; }
-  canvas { width: min(94vw, 118vh); aspect-ratio: 8 / 5;
+  body { margin: 0; min-height: 100vh; box-sizing: border-box; padding: 2vh 0; display: grid; place-content: center; justify-items: center; gap: 2vh; background: #0b0d0c; }
+  #stage { position: relative; }
+  canvas { display: block; width: min(94vw, 112vh); aspect-ratio: 8 / 5; touch-action: none; cursor: crosshair;
     border-radius: 28px; box-shadow: 0 0 0 3px #33403a, 0 0 90px #1d3a2a; }
   #info { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 28px;
     color: #c9d3cb; font: 15px system-ui, sans-serif; font-variant-numeric: tabular-nums; }
   #genes { color: #93a097; font: 13px system-ui, sans-serif; font-variant-numeric: tabular-nums; border-spacing: 14px 2px; }
   #genes th { font-weight: 500; } #genes td { text-align: center; color: #c9d3cb; }
-  #foot { color: #93a097; font: 13px system-ui, sans-serif; }
+  #card { position: absolute; top: 18px; left: 18px; min-width: 190px; padding: 12px 16px; border-radius: 14px; pointer-events: none;
+    background: #0b0d0ce0; border: 1px solid #33403a; color: #93a097; font: 13px/1.5 system-ui, sans-serif; font-variant-numeric: tabular-nums; }
+  #card strong { color: #e6ece7; font-size: 15px; } #card div { display: flex; justify-content: space-between; gap: 18px; }
+  #card b { color: #c9d3cb; font-weight: 500; }
+  #history { width: min(94vw, 112vh); color: #93a097; font: 13px system-ui, sans-serif; font-variant-numeric: tabular-nums; }
+  #history summary { cursor: pointer; text-align: center; }
+  #charts { display: grid; grid-template-columns: repeat(12, 1fr); gap: 20px 24px; margin-top: 14px; }
+  #charts figure { margin: 0; grid-column: span 3; } #charts figure.wide { grid-column: span 4; }
+  @media (max-width: 700px) { #charts figure, #charts figure.wide { grid-column: span 12; } }
+  #charts figcaption { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-bottom: 4px; } #charts figcaption b { color: #c9d3cb; font-weight: 500; }
+  #charts .title { flex-basis: 100%; }
+  #charts figcaption i { display: inline-block; width: 10px; height: 3px; margin-right: 5px; vertical-align: middle; border-radius: 2px; }
+  #charts .plot { position: relative; } #charts svg { display: block; width: 100%; height: 76px; overflow: visible; }
+  #charts .top { position: absolute; right: 0; top: -17px; font-size: 11px; color: #7c8a81; }
+  #charts path { fill: none; stroke-width: 2; stroke-linejoin: round; } #charts line { stroke: #28322d; stroke-width: 1; }
+  #charts path, #charts line { vector-effect: non-scaling-stroke; } #charts line.cross { stroke: #93a097; }
+  #when { display: flex; justify-content: space-between; margin-top: 8px; }
+  #foot { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 6px 16px; color: #93a097; font: 13px system-ui, sans-serif; }
   #foot button { font: inherit; color: inherit; background: none; border: 1px solid #33403a; border-radius: 6px; padding: 3px 10px; cursor: pointer; }
   #info i { display: inline-block; width: 10px; height: 10px; margin-right: 7px; border-radius: 50%; }
   #info b { display: inline-block; min-width: 3.2em; text-align: right; }
 </style>
-<canvas id="c" role="img" aria-label="A living terrarium of moss, bugs, hunters and fungus around ponds. Press Space to freeze the view."></canvas>
+<div id="stage">
+  <canvas id="c" role="img" aria-label="A living terrarium of moss, bugs, hunters and fungus around ponds. Click an animal to follow it, drag to make rain, press Space to freeze the view."></canvas>
+  <div id="card" hidden></div>
+</div>
 <div id="info">
   <span id="date"></span>
   <span><i style="background:#5a8a3c"></i>Moss <b></b></span>
@@ -31,7 +52,8 @@
   <tr><th>Bugs</th><td></td><td></td><td></td><td></td></tr>
   <tr><th>Hunters</th><td></td><td></td><td></td><td></td></tr>
 </table>
-<div id="foot"><span id="status"></span> <button id="new">New world</button></div>
+<div id="foot"><span id="status"></span> <span>Click an animal to follow it · drag to make rain · Space freezes the view</span> <button id="new">New world</button></div>
+<details id="history"><summary>History</summary><div id="charts"></div><div id="when"></div></details>
 <script>
 const W = 240, H = 150, N = W * H;
 const EMPTY = 0, MOSS = 1, BUG = 2, HUNTER = 3, FUNGUS = 4, WATER = 5;
@@ -46,6 +68,8 @@ const MUTATION = 0.06; // largest change of a gene from parent to young
 const SIGHT_COST = 0.7, HARDY_COST = 0.4, BIRTH = 0.22;
 const DIGEST = 4;      // steps a hunter rests from hunting after a meal
 const genes = new Float32Array(N * G), full = new Uint8Array(N);
+// Life story of each animal: when it was born, how many generations deep, how many young it had
+const bornAt = new Float64Array(N), generation = new Uint32Array(N), young = new Uint16Array(N);
 const type = new Uint8Array(N), energy = new Uint8Array(N);
 const from = new Uint16Array(N); // cell where the animal began this step, so drawing can slide it
 const rnd = n => Math.random() * n | 0;
@@ -58,11 +82,17 @@ const GROWTH = 2; // how fast moss spreads in ideal conditions
 const world = { born: 0, time: 0, // real clock times in ms: the start of Year 0, and how far the world has lived
   cold: 1, arrivals: 0, count: [0, 0, 0, 0, 0, 0],
   mean: { [BUG]: [0, 0, 0, 0], [HUNTER]: [0, 0, 0, 0] } }; // average genes
+const watch = { cell: -1, fate: '' }; // the animal being followed, and how it died
+const log = { every: 10000, rows: [] }; // history: [time, moss, bugs, hunters, ...bug genes, ...hunter genes]
 
 function put(i, t, e = 10, origin = i) { type[i] = t; energy[i] = e; from[i] = origin; }
 
+function lose(fate) { watch.cell = -1; watch.fate = fate; }
+
 // A newcomer with random, middling genes
 function settle(i, t, e) {
+  if (i === watch.cell) lose('Eaten by a hunter');
+  bornAt[i] = world.time; generation[i] = young[i] = 0;
   put(i, t, e);
   full[i] = 0;
   for (let k = 0; k < G; k++) genes[i * G + k] = 0.3 + 0.4 * Math.random();
@@ -103,9 +133,11 @@ function hidden(i) {
   return moss >= 5;
 }
 
+const reach = i => 1.5 + 5 * genes[i * G + SIGHT]; // how far an animal sees, in cells
+
 // Where an animal wants to go: bugs flee first and eat second, hunters chase when hungry
 function choose(i, t) {
-  const range = 1.5 + 5 * genes[i * G + SIGHT], prey = ANIMAL[t].prey, hungry = !full[i];
+  const range = reach(i), prey = ANIMAL[t].prey, hungry = !full[i];
   let d = -1;
   if (t === BUG) {
     d = look(i, HUNTER, range);
@@ -140,11 +172,16 @@ function walk(i, j) {
     soil[j] = clamp(soil[j] + 0.04); // droppings return most of the nutrients
     if (t === HUNTER) rest = DIGEST;
   }
+  if (j === watch.cell) lose('Eaten by a hunter');
+  if (i === watch.cell) watch.cell = j;
   genes.copyWithin(h, g, g + G);
+  bornAt[j] = bornAt[i]; generation[j] = generation[i]; young[j] = young[i];
   if (e >= a.breed * (0.6 + 0.8 * genes[g + BROOD])) {
     e = (e - BIRTH * a.breed) / 2 | 0; // a fixed price per birth, so tiny broods are wasteful
     put(i, t, e);
     full[i] = 0;
+    young[j]++;
+    bornAt[i] = world.time; generation[i]++; young[i] = 0;
     for (let k = 0; k < G; k++) genes[g + k] = clamp(genes[g + k] + (Math.random() * 2 - 1) * MUTATION);
   } else put(i, EMPTY, 0);
   put(j, t, e, origin);
@@ -171,7 +208,10 @@ function update(i) {
   }
   if (t === WATER) return;
   const left = energy[i] - spend(i);
-  if (left <= 0) return put(i, FUNGUS, 20);
+  if (left <= 0) {
+    if (i === watch.cell) lose('Starved');
+    return put(i, FUNGUS, 20);
+  }
   energy[i] = left;
   if (full[i]) full[i]--;
   // Fast animals often get a second move, unless they stopped to eat
@@ -205,13 +245,25 @@ function weather() {
     wet[i] += (basin[i] * climate - wet[i]) * 0.03;
     soil[i] += (0.5 - soil[i]) * 0.001; // slow weathering
   }
-  if (Math.random() < 0.06) { // a shower
-    const cx = rnd(W), cy = rnd(H), r = 12 + rnd(25);
-    for (let y = -r; y <= r; y++) for (let x = -r; x <= r; x++) {
-      const d = Math.hypot(x, y) / r;
-      if (d < 1) { const i = (cy + y + H) % H * W + (cx + x + W) % W; wet[i] = clamp(wet[i] + 0.7 * (1 - d)); }
-    }
+  if (Math.random() < 0.06) rain(rnd(W), rnd(H), 12 + rnd(25), 0.7);
+}
+
+// Wets a round patch of ground, most at its centre
+function rain(cx, cy, r, amount) {
+  for (let y = -r; y <= r; y++) for (let x = -r; x <= r; x++) {
+    const d = Math.hypot(x, y) / r;
+    if (d < 1) { const i = (cy + y + H) % H * W + (cx + x + W) % W; wet[i] = clamp(wet[i] + amount * (1 - d)); }
   }
+}
+
+// Keeps at most 600 samples: when full, every other one goes and sampling slows to half
+const sample = () => [world.time, ...world.count.slice(MOSS, HUNTER + 1),
+  ...[...world.mean[BUG], ...world.mean[HUNTER]].map(v => Math.round(v * 100))];
+function record() {
+  const { rows } = log;
+  if (rows.length && world.time - rows[rows.length - 1][0] < log.every) return;
+  rows.push(sample());
+  if (rows.length > 600) { log.rows = rows.filter((_, k) => k % 2 === 0); log.every *= 2; }
 }
 
 // Safety net: when a species is nearly gone, a small group wanders in where it can live
@@ -235,6 +287,7 @@ function step(ms) {
   // Random update order avoids scan-direction artifacts
   for (let k = 0; k < N; k++) update(rnd(N));
   census();
+  record();
   for (const t of [MOSS, BUG, HUNTER]) if (world.count[t] < 30 && Math.random() < 0.1) rescue(t);
 }
 
@@ -342,6 +395,7 @@ if (typeof document !== 'undefined') {
   const wrap = (d, n) => d > n / 2 ? d - n : d < -n / 2 ? d + n : d;
 
   function drawAnimals(p) {
+    let spot = null;
     for (let i = 0; i < N; i++) {
       const pic = picture(i);
       if (!pic) continue;
@@ -349,10 +403,17 @@ if (typeof document !== 'undefined') {
       const dx = wrap(x - from[i] % W, W), dy = wrap(y - (from[i] / W | 0), H);
       if (dx || dy) angle[i] = Math.atan2(dy, dx);
       const cos = Math.cos(angle[i]), sin = Math.sin(angle[i]);
-      ctx.setTransform(cos, sin, -sin, cos, (x + 0.5 - dx * (1 - p)) * S, (y + 0.5 - dy * (1 - p)) * S);
+      const px = (x + 0.5 - dx * (1 - p)) * S, py = (y + 0.5 - dy * (1 - p)) * S;
+      ctx.setTransform(cos, sin, -sin, cos, px, py);
       ctx.drawImage(pic, -pic.width / 2, -pic.height / 2);
+      if (i === watch.cell) spot = [px, py, reach(i) * S];
     }
     ctx.resetTransform();
+    if (!spot) return;
+    // Ring around the followed animal, and how far it can see
+    const [x, y, sight] = spot;
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x, y, 13, 0, 7); ctx.stroke();
+    ctx.strokeStyle = '#fff6'; ctx.setLineDash([4, 5]); ctx.beginPath(); ctx.arc(x, y, sight, 0, 7); ctx.stroke(); ctx.setLineDash([]);
   }
 
   // Light that darkens toward the edges
@@ -364,14 +425,127 @@ if (typeof document !== 'undefined') {
   const info = document.getElementById('info');
   const shares = info.querySelectorAll('b'), counts = info.querySelectorAll('small');
   const cells = document.querySelectorAll('#genes td');
+  function calendar(time) {
+    const years = (time - world.born) / YEAR_MS, year = Math.floor(years);
+    return { year, date: new Date(Date.UTC(2001, 0, 1 + (years - year) * 365)) };
+  }
   function showInfo() {
-    const n = world.count;
-    const year = Math.floor(age()), date = new Date(Date.UTC(2001, 0, 1 + (age() - year) * 365));
+    const n = world.count, { year, date } = calendar(world.time);
     const season = ['Winter', 'Spring', 'Summer', 'Autumn'][(date.getUTCMonth() + 1) % 12 / 3 | 0];
     document.getElementById('date').textContent = `Year ${year}, ${monthDay.format(date)} · ${season}`;
     [MOSS, BUG, HUNTER, EMPTY, FUNGUS, WATER].forEach((t, k) => { shares[k].textContent = percent.format(n[t] / N); });
     [BUG, HUNTER].forEach((t, k) => { counts[k].textContent = `(${n[t].toLocaleString('en-US')} alive)`; });
     [BUG, HUNTER].forEach((t, k) => world.mean[t].forEach((v, g) => { cells[k * G + g].textContent = n[t] ? Math.round(v * 100) : '–'; }));
+    showCard();
+    drawCharts();
+  }
+
+  // Card about the followed animal
+  const card = document.getElementById('card');
+  const GENE_NAMES = ['Speed', 'Sight', 'Birth energy', 'Cold hardiness'];
+  function duration(ms) {
+    const m = ms / 60000;
+    return m < 1 ? `${Math.round(m * 60)} s` : m < 60 ? `${Math.floor(m)} min` : m < 1440 ? `${(m / 60).toFixed(1)} h` : `${(m / 1440).toFixed(1)} days`;
+  }
+  function showCard() {
+    const i = watch.cell;
+    card.hidden = i < 0 && !watch.fate;
+    if (i < 0) {
+      const end = card.querySelector('.fate');
+      if (end && watch.fate) end.textContent = watch.fate; // keep its last details on show
+      return;
+    }
+    const row = (name, value) => `<div><span>${name}</span><b>${value}</b></div>`;
+    card.innerHTML = `<strong>${type[i] === BUG ? 'Bug' : 'Hunter'}</strong> <span class="fate">Alive</span>`
+      + row('Generation', generation[i].toLocaleString('en-US')) + row('Age', duration(world.time - bornAt[i]))
+      + row('Young', young[i]) + row('Energy', energy[i])
+      + GENE_NAMES.map((name, k) => row(name, `${Math.round(genes[i * G + k] * 100)} (avg ${Math.round(world.mean[type[i]][k] * 100)})`)).join('');
+  }
+
+  // History: one small chart per measure, because their scales differ. Column = place in a log row
+  const BUG_INK = '#c98500', HUNTER_INK = '#d55181';
+  const CHARTS = [
+    { title: 'Moss', lines: [['', 1, '#5a8a3c']] }, { title: 'Bugs', lines: [['', 2, BUG_INK]] }, { title: 'Hunters', lines: [['', 3, HUNTER_INK]] },
+    ...GENE_NAMES.map((title, k) => ({ title, max: 100, lines: [['Bugs', 4 + k, BUG_INK], ['Hunters', 4 + G + k, HUNTER_INK]] })),
+  ];
+  const panel = document.getElementById('history'), charts = document.getElementById('charts'), when = document.getElementById('when');
+  charts.innerHTML = CHARTS.map(({ title, max, lines }) => `<figure class="${max ? '' : 'wide'}"><figcaption><span class="title">${title}</span>
+    ${lines.map(([name, , ink]) => `<span><i style="background:${ink}"></i>${name} <b></b></span>`).join('')}</figcaption>
+    <div class="plot"><span class="top"></span><svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="${title} over time">
+    <line x1="0" x2="100" y1="0" y2="0"/><line x1="0" x2="100" y1="100" y2="100"/>${lines.map(l => `<path stroke="${l[2]}"/>`).join('')}
+    <line class="cross" y1="0" y2="100" visibility="hidden"/></svg></div></figure>`).join('');
+  const figures = [...charts.children];
+  let hover = -1; // 0..1 across the plots, or -1
+  function niceMax(v) {
+    const p = 10 ** Math.floor(Math.log10(v || 1));
+    return [1, 2, 3, 5, 10].map(k => k * p).find(k => k >= v);
+  }
+  function drawCharts() {
+    if (!panel.open) return;
+    const rows = [...log.rows, sample()], start = rows[0][0], span = Math.max(rows[rows.length - 1][0] - start, 1);
+    let at = rows[rows.length - 1];
+    if (hover >= 0) for (const r of rows) if (Math.abs(r[0] - start - hover * span) < Math.abs(at[0] - start - hover * span)) at = r;
+    const x = r => ((r[0] - start) / span * 100).toFixed(2);
+    CHARTS.forEach(({ max, lines }, n) => {
+      const f = figures[n], top = max || niceMax(rows.reduce((m, r) => Math.max(m, r[lines[0][1]]), 1));
+      f.querySelector('.top').textContent = top.toLocaleString('en-US');
+      lines.forEach(([, col], k) => {
+        f.querySelectorAll('path')[k].setAttribute('d', 'M' + rows.map(r => `${x(r)} ${(100 - r[col] / top * 100).toFixed(2)}`).join('L'));
+        f.querySelectorAll('b')[k].textContent = at[col].toLocaleString('en-US');
+      });
+      const cross = f.querySelector('.cross');
+      cross.setAttribute('visibility', hover < 0 ? 'hidden' : 'visible');
+      cross.setAttribute('x1', x(at)); cross.setAttribute('x2', x(at));
+    });
+    const label = t => { const { year, date } = calendar(t); return `Year ${year}, ${monthDay.format(date)}`; };
+    when.innerHTML = `<span>${label(start)}</span><span>${hover < 0 ? '' : `${label(at[0])} (${duration(world.time - at[0])} ago)`}</span><span>Now</span>`;
+  }
+  charts.addEventListener('pointermove', e => {
+    const plot = e.target.closest('.plot');
+    if (plot) { const b = plot.getBoundingClientRect(); hover = clamp((e.clientX - b.left) / b.width); } else hover = -1;
+    drawCharts();
+  });
+  charts.addEventListener('pointerleave', () => { hover = -1; drawCharts(); });
+  panel.addEventListener('toggle', drawCharts);
+
+  // Mouse and touch: a click follows an animal, holding or dragging makes rain
+  let cloud = null;
+  const point = e => { const b = c.getBoundingClientRect(); return { x: clamp((e.clientX - b.left) / b.width) * (W - 0.01), y: clamp((e.clientY - b.top) / b.height) * (H - 0.01) }; };
+  c.addEventListener('pointerdown', e => {
+    if (e.button) return;
+    c.setPointerCapture(e.pointerId);
+    cloud = { ...point(e), since: performance.now(), sx: e.clientX, sy: e.clientY, moved: false, last: 0 };
+  });
+  c.addEventListener('pointermove', e => {
+    if (!cloud) return;
+    Object.assign(cloud, point(e));
+    if (Math.hypot(e.clientX - cloud.sx, e.clientY - cloud.sy) > 6) cloud.moved = true;
+  });
+  const raining = () => cloud && (cloud.moved || performance.now() - cloud.since > 300);
+  c.addEventListener('pointerup', () => {
+    if (cloud && !raining()) follow(cloud.x, cloud.y);
+    cloud = null;
+  });
+  c.addEventListener('pointercancel', () => { cloud = null; });
+  function follow(x, y) {
+    let best = 4; // cells
+    watch.cell = -1; watch.fate = '';
+    for (let i = 0; i < N; i++) {
+      const d = Math.hypot(i % W + 0.5 - x, (i / W | 0) + 0.5 - y);
+      if (ANIMAL[type[i]] && d < best) { best = d; watch.cell = i; }
+    }
+    showCard();
+  }
+  function pour(now) {
+    if (!raining()) return;
+    if (now - cloud.last > 100) { cloud.last = now; rain(cloud.x | 0, cloud.y | 0, 14, 0.2); }
+    ctx.strokeStyle = '#b9dcec99'; ctx.lineWidth = 2; ctx.beginPath();
+    for (let k = 0; k < 40; k++) {
+      const a = Math.random() * 7, d = 13 * Math.sqrt(Math.random()) * S;
+      const x = cloud.x * S + Math.cos(a) * d, y = cloud.y * S + Math.sin(a) * d;
+      ctx.moveTo(x, y); ctx.lineTo(x - 3, y + 12);
+    }
+    ctx.stroke();
   }
 
   // The world is kept in localStorage, one byte per value
@@ -379,30 +553,35 @@ if (typeof document !== 'undefined') {
   const BYTES = [type, energy, full], FRACTIONS = [genes, wet, soil, basin];
   const SIZE = [...BYTES, ...FRACTIONS].reduce((sum, a) => sum + a.length, 0);
   function save() {
+    const lives = []; // only cells with animals
+    for (let i = 0; i < N; i++) if (ANIMAL[type[i]]) lives.push([i, bornAt[i], generation[i], young[i]]);
     const all = new Uint8Array(SIZE);
     let at = 0, text = '';
     for (const a of BYTES) { all.set(a, at); at += a.length; }
     for (const a of FRACTIONS) for (const v of a) all[at++] = Math.round(v * 255);
     for (let i = 0; i < SIZE; i += 8192) text += String.fromCharCode(...all.subarray(i, i + 8192));
     try {
-      localStorage.setItem(KEY, JSON.stringify({ born: world.born, time: world.time, arrivals: world.arrivals, cells: btoa(text) }));
+      localStorage.setItem(KEY, JSON.stringify({ born: world.born, time: world.time, arrivals: world.arrivals, cells: btoa(text), lives, log }));
     } catch (e) { console.warn('The terrarium could not be saved', e); }
   }
   function load() {
     try {
-      const { born, time, arrivals, cells } = JSON.parse(localStorage.getItem(KEY));
+      const { born, time, arrivals, cells, lives = [], log: history } = JSON.parse(localStorage.getItem(KEY));
       const text = atob(cells);
       if (text.length !== SIZE || !(born <= time)) return false;
       let at = 0;
       for (const a of BYTES) for (let i = 0; i < a.length; i++) a[i] = text.charCodeAt(at++);
       for (const a of FRACTIONS) for (let i = 0; i < a.length; i++) a[i] = text.charCodeAt(at++) / 255;
       Object.assign(world, { born, time, arrivals });
+      bornAt.fill(time); generation.fill(0); young.fill(0); // worlds saved before life stories existed
+      for (const [i, b, g, y] of lives) { bornAt[i] = b; generation[i] = g; young[i] = y; }
+      if (history) Object.assign(log, history);
       for (let i = 0; i < N; i++) { from[i] = i; lush[i] = type[i] === MOSS ? 1 : 0; }
       census();
       return true;
     } catch (e) { return false; } // nothing saved yet, or unreadable
   }
-  if (!load()) { world.born = world.time = Date.now(); save(); }
+  if (!load()) { world.born = world.time = Date.now(); bornAt.fill(world.time); save(); }
 
   let discarded = false;
   const keep = () => { if (!discarded) save(); };
@@ -420,12 +599,18 @@ if (typeof document !== 'undefined') {
   // The real clock leads and the world follows, whether the page was closed, hidden or paused
   let paused = false, stride = 0, gap = 0;
   const status = document.getElementById('status');
-  addEventListener('keydown', e => { if (e.code === 'Space' && e.target.id !== 'new') { e.preventDefault(); paused = !paused; } });
+  addEventListener('keydown', e => { if (e.code === 'Escape') { watch.cell = -1; watch.fate = ''; showCard(); }
+    if (e.code === 'Space' && !e.target.closest?.('button, summary')) { e.preventDefault(); paused = !paused; } });
   requestAnimationFrame(function frame(now) {
     requestAnimationFrame(frame);
     if (paused) return;
     let behind = Date.now() - world.time;
-    if (behind < 0) { world.born += behind; world.time += behind; behind = 0; } // the computer's clock was set back
+    if (behind < 0) {
+      world.born += behind; world.time += behind;
+      for (let i = 0; i < N; i++) bornAt[i] += behind;
+      for (const r of log.rows) r[0] += behind;
+      behind = 0;
+    } // the computer's clock was set back
     if (!stride && behind > 5 * STEP_MS) { gap = behind; stride = Math.max(STEP_MS, behind / MAX_CATCH_UP); }
     if (stride) {
       const stop = performance.now() + 40;
@@ -436,6 +621,7 @@ if (typeof document !== 'undefined') {
     } else if (behind >= STEP_MS) { step(STEP_MS); behind -= STEP_MS; showInfo(); }
     drawGround(now);
     drawAnimals(stride ? 1 : Math.min(behind / STEP_MS, 1));
+    pour(now);
     ctx.fillStyle = light;
     ctx.fillRect(0, 0, c.width, c.height);
   });

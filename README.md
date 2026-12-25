@@ -6,6 +6,12 @@ A digital terrarium: a small ecosystem that runs as a cellular automaton, in the
 
 Open `index.html` in a browser. Press **Space** to freeze the view. **New world** starts over from Year 0.
 
+## Watching and meddling
+
+- **Click an animal** to follow it. A card shows its generation, age, young, energy and genes; the dashed ring is how far it sees. Escape or a click on open ground lets it go.
+- **Hold or drag** on the terrarium to make rain.
+- **History** charts populations and average genes since the world began. Hover to read past values. Older history is kept in less detail.
+
 ## Time
 
 The terrarium follows the real clock. It begins at Year 0, January 1, and one of its years lasts one real month, so one of its days takes about two hours. Animals act once a second.
