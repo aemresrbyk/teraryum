@@ -1,0 +1,91 @@
+name: Shared world
+
+on:
+  schedule:
+    - cron: '23 */2 * * *' # copies reach eight hours ahead, so a few late or missed runs do no harm
+  push:
+    branches: [main]
+    paths: [index.html, world.js, .github/workflows/world.yml]
+  workflow_dispatch:
+    inputs:
+      wish:
+        description: Make something happen in the shared world
+        type: choice
+        options: [none, rain, fire, flood, plague]
+        default: none
+
+permissions:
+  contents: write # the backup branch
+  pages: write
+  id-token: write
+  actions: write # keeps the schedule from being paused after 60 quiet days
+
+concurrency:
+  group: world
+
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Fetch the world as it is now
+        env:
+          SITE: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}
+        run: |
+          slot=$(( $(date +%s) / 600 ))
+          if curl -fsS --retry 3 -o now.json.gz "$SITE/world/$slot.json.gz" && gzip -t now.json.gz; then
+            echo "Continuing the published world"
+          elif git ls-remote --exit-code origin refs/heads/world > /dev/null; then
+            # A backup exists: it must be used, so any failure here has to stop the run
+            git fetch --depth 1 origin world
+            git show FETCH_HEAD:latest.json.gz > now.json.gz
+            gzip -t now.json.gz
+            echo "Continuing from the backup"
+          else
+            rm -f now.json.gz
+            echo "Starting a new world"
+          fi
+
+      - name: Live eight hours ahead
+        env:
+          WISH: ${{ inputs.wish }}
+        run: |
+          mkdir site && cp index.html site/
+          saved=""; [ -f now.json.gz ] && saved=now.json.gz
+          [ "$WISH" = none ] && WISH=""
+          node world.js site "$saved" "$WISH"
+
+      - name: Back up to the world branch
+        run: |
+          # One commit, replaced each time: the latest copy and one for each of the last 30 days
+          first=$(node -p "require('./site/world/index.json').first")
+          rm -rf backup && mkdir -p backup/daily
+          if git fetch --depth 1 origin world 2> /dev/null; then git archive FETCH_HEAD daily | tar -x -C backup; fi
+          cp "site/world/$first.json.gz" backup/latest.json.gz
+          cp "site/world/$first.json.gz" "backup/daily/$(date -u +%F).json.gz"
+          ls -1 backup/daily | sort -r | tail -n +31 | while read -r old; do rm "backup/daily/$old"; done
+          echo "Backups of the shared terrarium, written by the Shared world workflow." > backup/README.md
+          cd backup && git init -q -b world && git add -A
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -qm "World backup"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" world
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+          retention-days: 1
+      - id: deploy
+        uses: actions/deploy-pages@v4
+
+      - name: Keep the schedule alive
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/world.yml/enable"
