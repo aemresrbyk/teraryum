@@ -1,7 +1,7 @@
-// node test.js — does the ecosystem stay balanced through long seasons and evolution? (takes a minute or two)
+// node test.js — does the ecosystem stay balanced through long seasons, evolution and disasters? (takes a minute or two)
 const assert = require('assert');
 const src = require('fs').readFileSync(__dirname + '/index.html', 'utf8').match(/<script>([\s\S]*)<\/script>/)[1];
-const { step, world, YEAR_MS } = new Function(src + '; return { step, world, YEAR_MS };')();
+const { step, world, YEAR_MS, strike, colonies } = new Function(src + '; return { step, world, YEAR_MS, strike, colonies };')();
 const NAMES = ['soil', 'moss', 'bugs', 'hunters'];
 
 function run(label, steps, ms) {
@@ -27,4 +27,13 @@ world.time = 0.04 * YEAR_MS; run('deep winter  ', 12000, 0);
 world.time = 0.54 * YEAR_MS; run('high summer  ', 6000, 0);
 // After a long absence a year can be squeezed into few steps
 run('hurried years', 20 * 365, YEAR_MS / 365);
+// Disasters back to back, far more often than they come by themselves
+for (const kind of ['fire', 'flood', 'plague', 'plague']) {
+  for (let t = 0; t < 5000 && !strike(kind); t++) step(0);
+  assert(world.event && world.event.kind === kind, `${kind} never started`);
+  run(kind.padEnd(13), 800, 0);
+  assert(!world.event || world.event.kind !== kind, `${kind} never ended`);
+}
+for (const [, text] of world.news) console.log(' ', text);
+assert(colonies.length >= 2 && world.count[6] > 0, 'no ants');
 console.log('ok');
