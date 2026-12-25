@@ -12,17 +12,19 @@
   #info i { display: inline-block; width: 10px; height: 10px; margin-right: 7px; border-radius: 50%; }
   #info b { display: inline-block; min-width: 3.2em; text-align: right; }
 </style>
-<canvas id="c" role="img" aria-label="A living terrarium of moss, bugs and hunters. Press Space to pause."></canvas>
+<canvas id="c" role="img" aria-label="A living terrarium of moss, bugs, hunters and fungus around ponds. Press Space to pause."></canvas>
 <div id="info">
   <span id="date"></span>
   <span><i style="background:#5a8a3c"></i>Moss <b></b></span>
   <span><i style="background:#f2bd4b"></i>Bugs <b></b> <small></small></span>
   <span><i style="background:#e2483d"></i>Hunters <b></b> <small></small></span>
   <span><i style="background:#6b4f3a"></i>Soil <b></b></span>
+  <span><i style="background:#d9cdb4"></i>Fungus <b></b></span>
+  <span><i style="background:#2f6573"></i>Water <b></b></span>
 </div>
 <script>
 const W = 240, H = 150, N = W * H;
-const EMPTY = 0, MOSS = 1, BUG = 2, HUNTER = 3;
+const EMPTY = 0, MOSS = 1, BUG = 2, HUNTER = 3, FUNGUS = 4, WATER = 5;
 // Each animal: what it eats, energy gained per meal, energy needed to breed
 const ANIMAL = {
   [BUG]:    { prey: MOSS, gain: 3,  breed: 36 },
@@ -31,6 +33,14 @@ const ANIMAL = {
 const type = new Uint8Array(N), energy = new Uint8Array(N);
 const from = new Uint16Array(N); // cell where the animal began this step, so drawing can slide it
 const rnd = n => Math.random() * n | 0;
+const clamp = v => v < 0 ? 0 : v > 1 ? 1 : v;
+
+// Environment, all 0..1. `basin` is the lie of the land: 1 is a pond, 0 a dry ridge.
+const basin = new Float32Array(N), wet = new Float32Array(N), soil = new Float32Array(N).fill(0.6);
+const YEAR = 365.2425;
+const GROWTH = 2; // how fast moss spreads in ideal conditions
+const world = { day: 90, cold: 0, // starts in spring, so the first year is not a struggle
+  arrivals: 0, count: [0, 0, 0, 0, 0, 0] };
 
 function put(i, t, e = 10, origin = i) { type[i] = t; energy[i] = e; from[i] = origin; }
 
@@ -55,14 +65,26 @@ function update(i) {
   if (t === EMPTY) return;
   if (t === MOSS) {
     const j = neighbour(i, rnd(8));
-    if (type[j] === EMPTY) put(j, MOSS);
+    // Moss needs warmth, moisture and fertile soil, and uses some of that soil up
+    if (type[j] === EMPTY && Math.random() < GROWTH * (1 - 0.7 * world.cold) * wet[j] * (0.3 + soil[j])) {
+      put(j, MOSS);
+      soil[j] = clamp(soil[j] - 0.06);
+    } else if (wet[i] < 0.12 && Math.random() < 0.02) put(i, EMPTY, 0); // withers in drought
     return;
   }
+  if (t === FUNGUS) {
+    // Rots a carcass and feeds the soil around it
+    for (const j of [i, neighbour(i, rnd(8))]) soil[j] = clamp(soil[j] + 0.04);
+    if (--energy[i] === 0) put(i, EMPTY, 0);
+    return;
+  }
+  if (t === WATER) return;
   const a = ANIMAL[t];
-  let e = energy[i] - 1;
-  if (e <= 0) return put(i, EMPTY, 0);
+  // Cold slows the metabolism, which carries animals through winter
+  let e = energy[i] - (Math.random() < 0.5 * world.cold ? 0 : 1);
+  if (e <= 0) return put(i, FUNGUS, 20);
   let j = find(i, a.prey);
-  if (j >= 0) e += a.gain;
+  if (j >= 0) { e += a.gain; soil[j] = clamp(soil[j] + 0.04); } // droppings return most of the nutrients
   else {
     j = neighbour(i, rnd(8));
     // Hunters trample moss as they walk
@@ -73,18 +95,68 @@ function update(i) {
   put(j, t, e, origin);
 }
 
+// Rolling terrain from a few waves that tile across the wrapped edges; the lowest 6% is pond
+function shapeLand() {
+  const waves = Array.from({ length: 14 }, () => [rnd(9) - 4, rnd(7) - 3, Math.random() * 7]).filter(w => w[0] || w[1]);
+  for (let i = 0; i < N; i++) {
+    basin[i] = 0;
+    for (const [a, b, phase] of waves) basin[i] += Math.sin(2 * Math.PI * (a * (i % W) / W + b * (i / W | 0) / H) + phase) / Math.hypot(a, b);
+  }
+  const sorted = basin.slice().sort(), low = sorted[0], shore = sorted[N * 0.94 | 0];
+  for (let i = 0; i < N; i++) basin[i] = clamp((basin[i] - low) / (shore - low));
+}
+
+function weather() {
+  world.cold = (1 + Math.cos(2 * Math.PI * (world.day - 15) / YEAR)) / 2; // coldest in mid-January
+  const climate = 0.65 + 0.35 * world.cold; // summers are dry
+  for (let i = 0; i < N; i++) {
+    wet[i] += (basin[i] * climate - wet[i]) * 0.03;
+    soil[i] += (0.5 - soil[i]) * 0.001; // slow weathering
+  }
+  if (Math.random() < 0.06) { // a shower
+    const cx = rnd(W), cy = rnd(H), r = 12 + rnd(25);
+    for (let y = -r; y <= r; y++) for (let x = -r; x <= r; x++) {
+      const d = Math.hypot(x, y) / r;
+      if (d < 1) { const i = (cy + y + H) % H * W + (cx + x + W) % W; wet[i] = clamp(wet[i] + 0.7 * (1 - d)); }
+    }
+  }
+}
+
+// Safety net: when a species is nearly gone, a small group wanders in where it can live
+function rescue(t) {
+  const home = ANIMAL[t] ? ANIMAL[t].prey : EMPTY;
+  for (let tries = 0; tries < 500; tries++) {
+    const i = rnd(N);
+    if (type[i] !== home) continue;
+    put(i, t, 25);
+    for (let d = 0; d < 8; d++) { const j = neighbour(i, d); if (type[j] === home) put(j, t, 25); }
+    world.arrivals++;
+    return;
+  }
+}
+
 function step() {
+  world.day++;
+  weather();
   for (let i = 0; i < N; i++) from[i] = i;
   // Random update order avoids scan-direction artifacts
   for (let k = 0; k < N; k++) update(rnd(N));
-  // Occasional newcomers give an extinct species a chance to return
-  if (Math.random() < 0.05) put(rnd(N), 1 + rnd(3), 20);
+  census();
+  for (const t of [MOSS, BUG, HUNTER]) if (world.count[t] < 30 && Math.random() < 0.1) rescue(t);
 }
 
-for (let i = 0; i < N; i++) {
-  const r = Math.random();
-  put(i, r < 0.3 ? MOSS : r < 0.33 ? BUG : r < 0.335 ? HUNTER : EMPTY);
+function census() {
+  world.count.fill(0);
+  for (const t of type) world.count[t]++;
 }
+
+shapeLand();
+for (let i = 0; i < N; i++) {
+  wet[i] = basin[i];
+  const r = Math.random();
+  put(i, basin[i] === 1 ? WATER : r < 0.3 ? MOSS : r < 0.33 ? BUG : r < 0.335 ? HUNTER : EMPTY);
+}
+census();
 
 if (typeof document !== 'undefined') {
   const STEP_MS = 200; // higher is slower
@@ -101,14 +173,29 @@ if (typeof document !== 'undefined') {
     const x = i % W, y = i / W | 0;
     return 0.95 + 0.12 * Math.sin(x / 13 + 2 * Math.sin(y / 17)) * Math.sin(y / 11) + (Math.random() - 0.5) * 0.3;
   });
-  const SOIL = [44, 32, 24], YOUNG = [142, 172, 70], OLD = [34, 84, 50];
+  const DRY = [112, 88, 60], DAMP = [40, 28, 21], YOUNG = [142, 172, 70], OLD = [34, 84, 50];
+  const POND = [34, 84, 98], ICE = [150, 178, 188], SNOW = [205, 214, 218];
 
-  function drawGround() {
+  const mix = (a, b, f) => a + (b - a) * f;
+  function drawGround(now) {
+    const frost = clamp((world.cold - 0.6) / 0.4);
     for (let i = 0; i < N; i++) {
       const target = type[i] === MOSS ? 1 : 0;
       lush[i] += (target - lush[i]) * (target ? 0.012 : 0.06);
-      const l = lush[i], [a, b, f] = l < 0.35 ? [SOIL, YOUNG, l / 0.35] : [YOUNG, OLD, (l - 0.35) / 0.65];
-      for (let k = 0; k < 3; k++) img.data[i * 4 + k] = (a[k] + (b[k] - a[k]) * f) * grain[i];
+      const l = lush[i], water = type[i] === WATER;
+      const ripple = water ? 1 + 0.07 * (1 - frost) * Math.sin(now / 900 + i % W / 3 + Math.sin((i / W | 0) / 4) * 2) : grain[i];
+      const damp = clamp(wet[i] * 0.75 + soil[i] * 0.35);
+      const snow = frost * clamp(0.3 + (grain[i] - 0.95) * 1.5); // patchy
+      for (let k = 0; k < 3; k++) {
+        let v;
+        if (water) v = mix(POND[k], ICE[k], frost * 0.6);
+        else {
+          v = mix(DRY[k], DAMP[k], damp);
+          v = l < 0.35 ? mix(v, YOUNG[k], l / 0.35) : mix(YOUNG[k], OLD[k], (l - 0.35) / 0.65);
+          v = mix(v, SNOW[k], snow);
+        }
+        img.data[i * 4 + k] = v * ripple;
+      }
       img.data[i * 4 + 3] = 255;
     }
     gctx.putImageData(img, 0, 0);
@@ -129,7 +216,15 @@ if (typeof document !== 'undefined') {
     g.beginPath(); g.moveTo(-6, 0); g.lineTo(4, 0); g.stroke();
     return o;
   }
-  const SPRITE = { [BUG]: sprite(6, '#f2bd4b', '#4a2c10'), [HUNTER]: sprite(9, '#e2483d', '#3a0d12') };
+  function mushrooms() {
+    const o = new OffscreenCanvas(10, 10), g = o.getContext('2d');
+    for (const [x, y, q] of [[3.5, 4, 2.2], [7, 6, 1.7], [4, 7.8, 1.3]]) {
+      g.fillStyle = '#0005'; g.beginPath(); g.arc(x + 0.5, y + 0.7, q, 0, 7); g.fill();
+      g.fillStyle = '#d9cdb4'; g.beginPath(); g.arc(x, y, q, 0, 7); g.fill();
+    }
+    return o;
+  }
+  const SPRITE = { [FUNGUS]: mushrooms(), [BUG]: sprite(6, '#f2bd4b', '#4a2c10'), [HUNTER]: sprite(9, '#e2483d', '#3a0d12') };
 
   // Shortest difference on the torus
   const wrap = (d, n) => d > n / 2 ? d - n : d < -n / 2 ? d + n : d;
@@ -153,17 +248,16 @@ if (typeof document !== 'undefined') {
   light.addColorStop(0, '#fff3c018'); light.addColorStop(1, '#02060ac0');
 
   // 1 step = 1 day; the calendar starts on January 1, Year 1
-  let day = 0;
   const percent = new Intl.NumberFormat('en-US', { style: 'percent', minimumFractionDigits: 1, maximumFractionDigits: 1 });
   const monthDay = new Intl.DateTimeFormat('en-US', { day: 'numeric', month: 'long', timeZone: 'UTC' });
   const info = document.getElementById('info');
   const shares = info.querySelectorAll('b'), counts = info.querySelectorAll('small');
   function showInfo() {
-    const n = [0, 0, 0, 0];
-    for (const t of type) n[t]++;
-    const date = new Date(Date.UTC(2001, 0, 1 + day));
-    document.getElementById('date').textContent = `Year ${date.getUTCFullYear() - 2000}, ${monthDay.format(date)}`;
-    [MOSS, BUG, HUNTER, EMPTY].forEach((t, k) => { shares[k].textContent = percent.format(n[t] / N); });
+    const n = world.count;
+    const date = new Date(Date.UTC(2001, 0, 1 + world.day));
+    const season = ['Winter', 'Spring', 'Summer', 'Autumn'][(date.getUTCMonth() + 1) % 12 / 3 | 0];
+    document.getElementById('date').textContent = `Year ${date.getUTCFullYear() - 2000}, ${monthDay.format(date)} · ${season}`;
+    [MOSS, BUG, HUNTER, EMPTY, FUNGUS, WATER].forEach((t, k) => { shares[k].textContent = percent.format(n[t] / N); });
     [BUG, HUNTER].forEach((t, k) => { counts[k].textContent = `(${n[t].toLocaleString('en-US')} alive)`; });
   }
   showInfo();
@@ -176,8 +270,8 @@ if (typeof document !== 'undefined') {
     prev = now;
     if (paused) return;
     elapsed += dt;
-    if (elapsed >= STEP_MS) { elapsed -= STEP_MS; step(); day++; showInfo(); }
-    drawGround();
+    if (elapsed >= STEP_MS) { elapsed -= STEP_MS; step(); showInfo(); }
+    drawGround(now);
     drawAnimals(elapsed / STEP_MS);
     ctx.fillStyle = light;
     ctx.fillRect(0, 0, c.width, c.height);
