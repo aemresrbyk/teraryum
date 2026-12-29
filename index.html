@@ -1,7 +1,8 @@
 <!DOCTYPE html>
 <html lang="en">
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="A small ecosystem of moss, bugs, hunters and ants that lives in real time. Everyone who opens the page sees the same world.">
 <title>Terrarium</title>
 <style>
   body { margin: 0; min-height: 100vh; box-sizing: border-box; padding: 2vh 0; display: grid; place-content: center; justify-items: center; gap: 2vh; background: #0b0d0c; }
@@ -1114,7 +1115,8 @@ if (typeof document !== 'undefined') {
     let fresh = !saved;
     if (saved) try { unpack(JSON.parse(saved)); } catch (e) {
       console.warn('The saved world could not be read', e);
-      localStorage.setItem(KEY + '-unreadable', saved); // never overwrite what might still be rescued
+      // Never overwrite what might still be rescued. A full or blocked storage must not stop the new world
+      try { localStorage.setItem(KEY + '-unreadable', saved); } catch (e) { console.warn(e); }
       fresh = true;
     }
     if (fresh) {

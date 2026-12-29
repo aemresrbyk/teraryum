@@ -2,7 +2,8 @@
 // Computes the shared world some hours ahead and writes a copy for every ten minutes. The simulation is
 // seeded, so these copies are exactly what viewers' own browsers arrive at when they get there.
 const fs = require('fs'), path = require('path'), zlib = require('zlib');
-const AHEAD = 48;       // copies, of ten minutes each: eight hours
+// Copies, of ten minutes each: a day. GitHub starts the two-hourly runs 4 to 12 hours apart
+const AHEAD = +process.env.AHEAD || 144;
 const MAX_STEPS = 90000; // most steps spent on catching up after an outage
 const [, , out, saved, wish] = process.argv;
 const src = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8').match(/<script>([\s\S]*)<\/script>/)[1];
