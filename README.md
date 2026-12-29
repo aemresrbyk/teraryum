@@ -13,9 +13,9 @@ Press **Space** to freeze the view.
 
 ### How the shared world works
 
-The simulation uses seeded random numbers, so one saved copy always has the same future. Every two hours a GitHub Actions workflow (`world.js`) computes the next eight hours and publishes a copy for every ten minutes. A browser loads the latest copy, lives through the few minutes since, and arrives where everyone else is. Every ten minutes it compares itself with the published copy and corrects any difference.
+The simulation uses seeded random numbers, so one saved copy always has the same future. Several times a day a GitHub Actions workflow (`world.js`) computes the next day and publishes a copy for every ten minutes. A browser loads the latest copy, lives through the few minutes since, and arrives where everyone else is. Every ten minutes it compares itself with the published copy and corrects any difference.
 
-The `world` branch holds a backup: the latest copy and one for each of the last 30 days. If publishing stops for more than eight hours, viewers carry on by themselves and may drift apart until it resumes.
+The `world` branch holds a backup: the latest copy and one for each of the last 30 days. GitHub often starts the runs 4 to 12 hours apart instead of two, which is why the copies reach a full day ahead. If publishing stops for longer, viewers carry on by themselves and may drift apart until it resumes; the next run then continues from the last published copy.
 
 The owner can bring rain or a disaster to the shared world: Actions, **Shared world**, **Run workflow**. It happens within about twenty minutes.
 
@@ -115,4 +115,4 @@ Small changes can drive a species extinct. With Node.js installed, check the bal
 node test.js
 ```
 
-It simulates a long winter, a long summer and twenty hurried years, and fails if any species is nearly extinct for more than 2% of the time, or if the safety net was used more than five times in a stage. Runs are random, so repeat it a few times.
+It simulates a long winter, a long summer, twenty hurried years and a row of disasters side by side, and fails if any species is nearly extinct for more than 2% of the time, or if the safety net was used more than five times in a stage. It prints its seed, and `node test.js 7` repeats the run with seed 7. `node test-world.js` checks the shared world: that a run continues the last one exactly, also after a pause, and that a wish comes true. GitHub runs both on every push.

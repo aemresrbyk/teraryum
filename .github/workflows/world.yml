@@ -2,7 +2,7 @@ name: Shared world
 
 on:
   schedule:
-    - cron: '23 */2 * * *' # copies reach eight hours ahead, so a few late or missed runs do no harm
+    - cron: '23 */2 * * *' # planned every two hours, in practice every 4 to 12. Copies reach a day ahead
   push:
     branches: [main]
     paths: [index.html, world.js, .github/workflows/world.yml]
@@ -41,8 +41,12 @@ jobs:
           SITE: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}
         run: |
           slot=$(( $(date +%s) / 600 ))
+          # After a long pause the last published copy is the newest state, and holds the wishes that came true
+          last=$(curl -fsSL --retry 3 "$SITE/world/index.json" | jq -r .last || true)
+          case "$last" in ''|*[!0-9]*) last=$slot ;; esac
+          [ "$last" -lt "$slot" ] && slot=$last
           if curl -fsSL --retry 3 -o now.json.gz "$SITE/world/$slot.json.gz" && gzip -t now.json.gz; then
-            echo "Continuing the published world"
+            echo "Continuing the published world from copy $slot"
           elif git ls-remote --exit-code origin refs/heads/world > /dev/null; then
             # A backup exists: it must be used, so any failure here has to stop the run
             git fetch --depth 1 origin world
@@ -54,7 +58,7 @@ jobs:
             echo "Starting a new world"
           fi
 
-      - name: Live eight hours ahead
+      - name: Live a day ahead
         env:
           WISH: ${{ inputs.wish }}
         run: |
